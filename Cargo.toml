@@ -1,0 +1,77 @@
+[package]
+name = "dhaal"
+version = "0.2.0"
+edition = "2021"
+description = "Dhaal - system-wide ad and tracker shield for Windows"
+
+[lib]
+name = "dhaal"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dhaal"
+path = "src/main.rs"
+required-features = ["app"]
+
+[[bin]]
+name = "headless"
+path = "src/bin/headless.rs"
+
+[[bin]]
+name = "sign"
+path = "src/bin/sign.rs"
+
+[features]
+# The window. The tests and tools build without it.
+app = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build"]
+
+[dependencies]
+adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "addr", "debug-info", "css-validation"] }
+anyhow = "1"
+async-compression = { version = "0.4", features = ["tokio", "gzip", "brotli", "deflate", "zlib", "zstd"] }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.22"
+bytes = "1"
+fancy-regex = "0.22.0"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "aws-lc-rs", "rustls-platform-verifier", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "server", "server-auto", "tokio", "http1", "http2"] }
+addr = "0.15"
+lru = "0.19.2"
+parking_lot = "0.12"
+png = "0.18"
+rand = "0.9"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
+regex = "1"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["local-offset"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync", "signal", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+tauri = { version = "2", features = ["tray-icon", "custom-protocol", "image-png"], optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+url = "2"
+tokio-util = { version = "0.7", features = ["io"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinInet", "Win32_Networking_WinSock", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
+
+[profile.dev]
+debug = 0
+opt-level = 1
+
+# The embedded public-suffix table takes minutes to optimise and gains nothing from it.
+[profile.dev.package.addr]
+opt-level = 0
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[profile.release.package.addr]
+opt-level = 0

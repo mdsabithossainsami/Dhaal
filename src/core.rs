@@ -1,0 +1,260 @@
+//! Everything the proxy and the window share.
+
+use crate::{ca::Ca, lists::{self, ListDef, LISTS}, net::Net, procs::{App, Procs}, scriptlets, sensitive, settings::{AppMode, Settings}, shield::Shield, stats::{now, Stats}};
+use adblock::resources::Resource;
+use anyhow::{bail, Context, Result};
+use parking_lot::{Mutex, RwLock};
+use serde::Serialize;
+use std::{collections::{HashMap, HashSet}, fs, hash::{BuildHasher, RandomState}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::Relaxed}, Arc}, time::{Duration, Instant, SystemTime}};
+
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 3600);
+
+#[derive(Default, Clone, Serialize)]
+pub struct ListState { pub rules: usize, pub updated: u64, pub updating: bool, pub error: Option<String>, pub ready: bool }
+
+pub struct Core {
+    pub dir: PathBuf,
+    pub ca: Ca,
+    pub stats: Stats,
+    pub procs: Procs,
+    pub net: Net,
+    pub updater: crate::updater::Updater,
+    pub settings: RwLock<Settings>,
+    /// The local certificate is in Windows' trusted roots.
+    pub trusted: AtomicBool,
+    pub paused_until: AtomicU64,
+    pub port: AtomicU16,
+    pub lists: Mutex<ListState>,
+    shield: RwLock<Arc<Shield>>,
+    /// Browsers that turned the local certificate down (Firefox family without the setting). Cleared on restart.
+    pub untrusting: Mutex<HashMap<String, Arc<App>>>,
+    /// Sites that turned the shield's own connection away (bot checks), and until when the browser
+    /// connects to them by itself. In memory only: it names visited sites.
+    direct: Mutex<HashMap<String, u64>>,
+    strikes: Mutex<HashMap<String, u32>>,
+    proceed: Mutex<HashSet<String>>,
+    /// Blocked requests the browser is about to send a second time by itself: when each first try failed.
+    resent: Mutex<HashMap<u64, Vec<Instant>>>,
+    key: RandomState,
+    updating: tokio::sync::Mutex<()>,
+}
+
+impl Core {
+    pub fn new(dir: &Path) -> Result<Self> {
+        fs::create_dir_all(dir.join("lists"))?;
+        let me = Self {
+            ca: Ca::load_or_create(dir)?,
+            stats: Stats::open(dir)?,
+            updater: Default::default(),
+            procs: Procs::default(),
+            net: Net::new()?,
+            settings: RwLock::new(Settings::load(dir)),
+            trusted: AtomicBool::new(false),
+            paused_until: AtomicU64::new(0),
+            port: AtomicU16::new(0),
+            lists: Default::default(),
+            shield: RwLock::new(Arc::new(Shield::empty())),
+            untrusting: Default::default(),
+            direct: Default::default(),
+            strikes: Default::default(),
+            proceed: Default::default(),
+            resent: Default::default(),
+            key: RandomState::new(),
+            updating: Default::default(),
+            dir: dir.into(),
+        };
+        me.stats.keep_sites.store(me.settings.read().sites_history, Relaxed);
+        Ok(me)
+    }
+
+    pub fn shield(&self) -> Arc<Shield> { self.shield.read().clone() }
+
+    pub fn change<T>(&self, f: impl FnOnce(&mut Settings) -> T) -> Result<T> {
+        let mut s = self.settings.write();
+        let out = f(&mut s);
+        self.stats.keep_sites.store(s.sites_history, Relaxed);
+        s.save(&self.dir)?;
+        Ok(out)
+    }
+
+    pub fn active(&self) -> bool { self.settings.read().enabled && now() >= self.paused_until.load(Relaxed) }
+
+    /// A name for our own paths on a site. It differs per site and per run, so that sites cannot
+    /// use it to recognise the same visitor.
+    pub fn token(&self, host: &str, purpose: &str) -> String { format!("{:016x}{:016x}", self.key.hash_one((host, purpose)), self.key.hash_one((purpose, host, 1))) }
+
+    pub fn mode(&self, app: &App) -> AppMode {
+        let s = self.settings.read();
+        s.apps.get(&app.id).copied().unwrap_or(if app.browser || s.deep_all { AppMode::Deep } else { AppMode::Light })
+    }
+
+    /// May this connection be opened and filtered inside?
+    pub fn may_open(&self, app: &App, host: &str) -> bool {
+        if !self.trusted.load(Relaxed) || self.mode(app) != AppMode::Deep || sensitive::is_sensitive(host) { return false; }
+        if self.untrusting.lock().contains_key(&app.id) || self.is_direct(host) { return false; }
+        let s = self.settings.read();
+        s.https && !Settings::covers(&s.sealed, host) && !s.refused.contains(&format!("{}|{host}", app.id))
+    }
+
+    /// A program did not accept our certificate for `host`: leave that connection sealed from now on,
+    /// so the program works on its next try.
+    pub fn refused(&self, app: &Arc<App>, host: &str, said_so: bool) {
+        // Browsers also hang up when the user moves on; only an explicit "bad certificate" counts there.
+        if app.browser && !said_so { return; }
+        let key = if app.browser { app.id.clone() } else { format!("{}|{host}", app.id) };
+        let n = { let mut s = self.strikes.lock(); let n = s.entry(key.clone()).or_default(); *n += 1; *n };
+        if app.browser {
+            if n >= 3 { self.untrusting.lock().insert(app.id.clone(), app.clone()); }
+        } else {
+            let _ = said_so;
+            let _ = self.change(|s| {
+                s.refused.insert(key);
+                // A program with its own list of trusted certificates will refuse everywhere: leave it sealed as a whole.
+                let own = format!("{}|", app.id);
+                if s.refused.iter().filter(|r| r.starts_with(&own)).count() >= 3 && !s.apps.contains_key(&app.id) { s.apps.insert(app.id.clone(), AppMode::Light); }
+            });
+        }
+    }
+
+    /// The certificate worked, so earlier hang-ups were something else.
+    pub fn accepted(&self, app: &App, host: &str) {
+        let mut s = self.strikes.lock();
+        if !s.is_empty() { s.remove(&app.id); s.remove(&format!("{}|{host}", app.id)); }
+    }
+
+    pub fn is_direct(&self, host: &str) -> bool { self.direct.lock().get(host).is_some_and(|t| *t > now()) }
+    pub fn go_direct(&self, host: &str, secs: u64) { self.direct.lock().insert(host.into(), now() + secs); }
+
+    pub fn site_off(&self, site: &str) -> bool { Settings::covers(&self.settings.read().sites_off, site) }
+    pub fn proceed(&self, host: &str) { self.proceed.lock().insert(host.into()); }
+    pub fn may_proceed(&self, host: &str) -> bool { self.proceed.lock().contains(host) }
+
+    /// Names one request of one app, for the two below.
+    pub fn request_key(&self, app: &App, method: &str, url: &str) -> u64 { self.key.hash_one((&app.id, method, url)) }
+    pub fn expect_again(&self, key: u64) {
+        let mut m = self.resent.lock();
+        m.retain(|_, v| { v.retain(|t| t.elapsed() < Duration::from_secs(1)); !v.is_empty() });
+        m.entry(key).or_default().push(Instant::now());
+    }
+    /// Is this the second try of a request that was blocked, and counted, a moment ago?
+    /// A first request on a connection is one only if that connection was `opened` after the first try had failed.
+    pub fn is_again(&self, key: u64, opened: Option<Instant>) -> bool {
+        let mut m = self.resent.lock();
+        let Some(v) = m.get_mut(&key) else { return false };
+        let Some(i) = v.iter().position(|t| t.elapsed() < Duration::from_secs(1) && opened.is_none_or(|o| o >= *t)) else { return false };
+        v.remove(i);
+        true
+    }
+
+    // ---- filter lists
+
+    fn list_file(&self, l: &ListDef) -> PathBuf { self.dir.join("lists").join(format!("{}.txt", l.id)) }
+
+    fn wanted(&self) -> Vec<&'static ListDef> { let s = self.settings.read(); LISTS.iter().filter(|l| s.list_on(l)).collect() }
+
+    fn resources(&self) -> Vec<Resource> {
+        fs::read_to_string(self.dir.join("resources.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// Builds the shield from the lists on disk. Heavy; call it off the async threads.
+    pub fn load_lists(&self) {
+        let mut texts = vec![];
+        let mut oldest = u64::MAX;
+        for l in self.wanted() {
+            let f = self.list_file(l);
+            let Ok(t) = fs::read(&f) else { continue };
+            let age = fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            oldest = oldest.min(age);
+            texts.push((l, String::from_utf8_lossy(&t).into_owned()));
+        }
+        if texts.is_empty() { return; }
+        let custom = self.settings.read().custom_rules.clone();
+        let s = Shield::build(&texts, &custom, self.resources());
+        let mut st = self.lists.lock();
+        st.rules = s.rules;
+        st.updated = oldest;
+        st.ready = true;
+        *self.shield.write() = Arc::new(s);
+    }
+
+    fn stale(&self, l: &ListDef) -> bool {
+        fs::metadata(self.list_file(l)).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_none_or(|e| e > UPDATE_EVERY)
+    }
+
+    async fn fetch_list(&self, l: &ListDef) -> Result<()> {
+        let body = self.net.get(l.url).await.with_context(|| l.name.to_string())?;
+        let text = String::from_utf8_lossy(&body);
+        if !lists::looks_valid(&text) { bail!("{}: not a filter list", l.name); }
+        let tmp = self.list_file(l).with_extension("tmp");
+        fs::write(&tmp, body.as_ref())?;
+        fs::rename(tmp, self.list_file(l))?;
+        Ok(())
+    }
+
+    /// Downloads lists that are missing or old, then rebuilds the shield.
+    pub async fn update_lists(self: &Arc<Self>, force: bool) -> Result<()> {
+        let _one_at_a_time = self.updating.lock().await;
+        let todo: Vec<_> = self.wanted().into_iter().filter(|l| force || self.stale(l)).collect();
+        if todo.is_empty() && self.lists.lock().ready && self.dir.join("resources.json").exists() { return Ok(()); }
+        self.lists.lock().updating = true;
+        let mut jobs = tokio::task::JoinSet::new();
+        for l in todo {
+            let me = self.clone();
+            jobs.spawn(async move { me.fetch_list(l).await });
+        }
+        let mut errors = vec![];
+        while let Some(r) = jobs.join_next().await {
+            if let Ok(Err(e)) = r { errors.push(format!("{e:#}")); }
+        }
+        if let Err(e) = self.update_scriptlets().await { errors.push(format!("scriptlets: {e:#}")); }
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.load_lists()).await?;
+        let mut st = self.lists.lock();
+        st.updating = false;
+        st.error = (!errors.is_empty()).then(|| errors.join("; "));
+        match &st.error { Some(e) if !st.ready => bail!(e.clone()), _ => Ok(()) }
+    }
+
+    /// uBlock's and Brave's helpers for pages, at most once every three days. They come from their own projects
+    /// and are not part of this program.
+    async fn update_scriptlets(&self) -> Result<()> {
+        let (file, stamp) = (self.dir.join("resources.json"), self.dir.join("resources.version"));
+        if file.exists() && fs::metadata(&stamp).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e < Duration::from_secs(3 * 86_400)) { return Ok(()); }
+        #[derive(serde::Deserialize)] struct Release { tag_name: String }
+        let tag = serde_json::from_slice::<Release>(&self.net.get("https://api.github.com/repos/gorhill/uBlock/releases/latest").await?)?.tag_name;
+        if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) { bail!("odd version {tag:?}"); }
+        if file.exists() && fs::read_to_string(&stamp).is_ok_and(|t| t == tag) { fs::write(&stamp, &tag)?; return Ok(()); }
+        let base = format!("https://raw.githubusercontent.com/gorhill/uBlock/{tag}/src/js/");
+        let import = regex::Regex::new(r"(?ms)^import (?:[^;]*? from )?'(\.\.?/[\w./-]+\.js)'").unwrap();
+        let (mut todo, mut seen, mut files) = (vec!["resources/scriptlets.js".to_string()], HashSet::new(), vec![]);
+        while let Some(p) = todo.pop() {
+            if !seen.insert(p.clone()) { continue; }
+            if seen.len() > 80 { bail!("too many source files"); }
+            let text = String::from_utf8(self.net.get(&format!("{base}{p}")).await?.to_vec())?;
+            for c in import.captures_iter(&text) {
+                let dir = p.rsplit_once('/').map_or("", |d| d.0);
+                todo.push(match c[1].strip_prefix("../") { Some(up) => up.into(), None if dir.is_empty() => c[1][2..].into(), None => format!("{dir}/{}", &c[1][2..]) });
+            }
+            files.push(text);
+        }
+        let mut found = scriptlets::parse_ubo(files.iter().map(|s| s.as_str()));
+        let has = |n: &str| found.iter().any(|r| r.name == n);
+        if found.len() < 100 || !["set-constant.js", "json-prune.js", "trusted-replace-xhr-response.js", "safe-self.fn"].iter().all(|n| has(n)) { bail!("uBlock {tag} has a layout this version cannot read"); }
+        // The harmless stand-ins for blocked files.
+        let list = scriptlets::parse_redirects(&String::from_utf8(self.net.get(&format!("{base}redirect-resources.js")).await?.to_vec())?);
+        let mut jobs = tokio::task::JoinSet::new();
+        for (name, aliases) in list.into_iter().filter(|(n, _)| n != "google-ima-dai.js" && !n.starts_with("click2load") && !n.contains(['/', '\\'])).take(120) {
+            let (net, url) = (self.net.clone(), format!("https://raw.githubusercontent.com/gorhill/uBlock/{tag}/src/web_accessible_resources/{name}"));
+            jobs.spawn(async move { net.get(&url).await.map(|b| scriptlets::redirect_resource(&name, aliases, &b)) });
+        }
+        while let Some(r) = jobs.join_next().await { if let Ok(Ok(r)) = r { found.push(r); } }
+        if !found.iter().any(|r| r.name == "noop.js") { bail!("the stand-in files did not arrive"); }
+        let brave: Vec<Resource> = serde_json::from_slice(&self.net.get("https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json").await?)?;
+        let names: HashSet<String> = found.iter().map(|r| r.name.clone()).collect();
+        found.extend(brave.into_iter().filter(|r| !names.contains(&r.name)));
+        for old in ["scriptlets.json", "scriptlets.version"] { let _ = fs::remove_file(self.dir.join(old)); }
+        fs::write(&file, serde_json::to_string(&found)?)?;
+        fs::write(&stamp, &tag)?;
+        Ok(())
+    }
+}

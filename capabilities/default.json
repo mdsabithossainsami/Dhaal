@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The window only talks to Dhaal's own commands.",
+  "windows": ["main"],
+  "permissions": []
+}

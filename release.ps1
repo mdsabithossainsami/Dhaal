@@ -1,0 +1,29 @@
+# Builds, signs and publishes a new version of Dhaal. Every installed copy then updates itself.
+#
+#   1. Write the new version number in Cargo.toml and tauri.conf.json, and what changed in CHANGELOG.md.
+#   2. .\release.ps1 -Key D:\safe\update-key.txt            builds and signs
+#      .\release.ps1 -Key D:\safe\update-key.txt -Publish   and puts it on GitHub (needs `gh auth login` once)
+#
+# The key is the secret half of update-key.pub. Keep it out of this folder and keep a second copy: without it
+# no installed copy accepts an update any more.
+param([Parameter(Mandatory)][string]$Key, [switch]$Publish, [string]$Iscc = 'ISCC.exe', [string]$Gh = 'gh')
+$ErrorActionPreference = 'Stop'; Set-Location $PSScriptRoot
+function Must($what) { if ($LASTEXITCODE) { throw "$what failed" } }
+
+$version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
+if ((Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version -ne $version) { throw 'Cargo.toml and tauri.conf.json have different versions.' }
+$notes = [regex]::Match((Get-Content CHANGELOG.md -Raw -Encoding UTF8), "(?ms)^## $([regex]::Escape($version))\s*\r?\n(.+?)(?=^## |\z)").Groups[1].Value.Trim()
+if (-not $notes) { throw "CHANGELOG.md says nothing about $version." }
+
+cargo test --release --features app --lib --bin dhaal; Must 'Testing'
+cargo build --release --features app --bin dhaal; Must 'Building'
+cargo build --release --bin sign; Must 'Building the signing tool'
+& $Iscc /Qp installer\dhaal.iss; Must 'Making the installer'
+& target\release\sign.exe $Key $version installer\Dhaal-Setup.exe; Must 'Signing'
+"Ready: installer\Dhaal-Setup.exe $version"
+
+if ($Publish) {
+  $file = New-TemporaryFile; [IO.File]::WriteAllText($file, $notes)
+  & $Gh release create "v$version" installer\Dhaal-Setup.exe installer\Dhaal-Setup.exe.sig --repo mdsabithossainsami/Dhaal --title "Dhaal $version" --notes-file $file; Must 'Publishing'
+  Remove-Item $file
+}

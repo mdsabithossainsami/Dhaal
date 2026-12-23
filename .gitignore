@@ -1,0 +1,6 @@
+/target
+/gen
+/installer/*.exe
+/installer/*.sig
+*.key
+/env.sh

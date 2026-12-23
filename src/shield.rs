@@ -1,0 +1,193 @@
+//! The decision maker: one immutable set of loaded filter lists.
+
+use crate::{lists::{self, Category, Kind, ListDef}, rewrite::Rewriter};
+use adblock::{cosmetic_filter_cache::UrlSpecificResources, lists::{FilterSet, ParseOptions}, request::{Request, RequestType}, resources::{PermissionMask, Resource}, Engine};
+use std::{collections::{HashMap, HashSet}, hash::{BuildHasher, BuildHasherDefault, DefaultHasher}};
+
+#[derive(Debug, Clone)]
+pub struct Verdict {
+    pub category: Category,
+    pub rule: String,
+    pub list: &'static str,
+    /// `data:` URL of a harmless stand-in for the blocked file.
+    pub redirect: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum Decision {
+    Allow { rewritten: Option<String> },
+    Block(Verdict),
+}
+
+pub struct Shield {
+    engine: Engine,
+    sources: Vec<&'static ListDef>,
+    /// Server name -> place in `domain_lists`.
+    domains: HashMap<u64, u8, BuildHasherDefault<DefaultHasher>>,
+    domain_lists: Vec<&'static ListDef>,
+    pub rewriter: Rewriter,
+    pub rules: usize,
+}
+
+fn hash(s: &str) -> u64 { BuildHasherDefault::<DefaultHasher>::default().hash_one(s) }
+
+/// Stands in for "some app": never first-party to the host being checked.
+const APP_SOURCE: &str = "https://app.dhaal.invalid/";
+
+impl Shield {
+    pub fn empty() -> Self { Self::build(&[], "", vec![]) }
+
+    pub fn build(texts: &[(&'static ListDef, String)], custom: &str, resources: Vec<Resource>) -> Self {
+        // Debug info keeps each rule's text and list, which is what lets the app say what a request was.
+        let mut set = FilterSet::new(true);
+        let (mut sources, mut domain_lists, mut domains, mut rewriter, mut rules) = (vec![], vec![], HashMap::default(), Rewriter::default(), 0);
+        for (def, text) in texts {
+            if def.kind == Kind::Domains {
+                domain_lists.push(*def);
+                let me = domain_lists.len() as u8 - 1;
+                for d in text.lines().filter_map(|l| l.trim().strip_prefix("||")?.strip_suffix('^')) {
+                    rules += 1;
+                    // On two lists, the warning about danger is the one that counts.
+                    let at = domains.entry(hash(d)).or_insert(me);
+                    if def.category == Category::Malware { *at = me; }
+                }
+                continue;
+            }
+            let text = lists::preprocess(text);
+            rules += text.lines().filter(|l| !l.starts_with('!') && !l.trim().is_empty()).count();
+            rewriter.add_list(def, &text);
+            // The engine would take `$replace` for a plain block rule if it ever learned to skip the option.
+            let text: String = text.lines().filter(|l| !l.contains("replace=/")).flat_map(|l| [l, "\n"]).collect();
+            let permissions = PermissionMask::from_bits(def.trusted as u8);
+            set.add_filter_list(text, ParseOptions { permissions, ..Default::default() });
+            sources.push(*def);
+        }
+        if !custom.trim().is_empty() {
+            set.add_filter_list(custom.into(), ParseOptions { permissions: PermissionMask::from_bits(1), ..Default::default() });
+        }
+        // Rules must stay unfused, otherwise a match cannot be traced back to its list.
+        let mut engine = Engine::new_with_filter_set_no_optimize(set);
+        engine.use_resources(resources);
+        Self { engine, sources, domains, domain_lists, rewriter, rules }
+    }
+
+    pub fn request(url: &str, source: &str, kind: &str, method: &str) -> Option<Request> {
+        Request::new(url, source, kind, method).or_else(|_| Request::new(url, "", kind, method)).ok()
+    }
+
+    pub fn check(&self, req: &Request) -> Decision {
+        let r = self.engine.check_network_request(req);
+        if !r.should_block() {
+            // Second line of defence: known ad and tracker servers, unless a list makes an exception for this very request.
+            // Dangerous servers are stopped as whole pages too.
+            if r.exception.is_none() {
+                let v = self.listed_domain(&req.hostname).filter(|v| v.category == Category::Malware || req.is_third_party && !matches!(req.request_type, RequestType::Document));
+                if let Some(v) = v {
+                    if self.engine.check_network_request_subset(req, true, true).exception.is_none() { return Decision::Block(v); }
+                }
+            }
+            return Decision::Allow { rewritten: r.rewritten_url };
+        }
+        let info = r.filter.unwrap_or_default();
+        let list = info.source_location.and_then(|l| self.sources.get(l.source_index as usize).copied());
+        Decision::Block(Verdict {
+            category: list.map_or(Category::Ad, |l| l.category),
+            rule: info.raw_line.unwrap_or_default(),
+            list: list.map_or("My rules", |l| l.name),
+            redirect: r.redirect,
+        })
+    }
+
+    /// For traffic Dhaal does not open: only the server's name is known.
+    pub fn check_host(&self, host: &str) -> Option<Verdict> {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let url = format!("https://{host}/");
+        let by_rule = ["script", "xmlhttprequest", "image"].iter().find_map(|t| {
+            match self.check(&Self::request(&url, APP_SOURCE, t, "GET")?) { Decision::Block(v) => Some(v), _ => None }
+        });
+        by_rule.or_else(|| self.listed_domain(&host))
+    }
+
+    fn listed_domain(&self, host: &str) -> Option<Verdict> {
+        let mut rest = host;
+        loop {
+            if let Some(l) = self.domains.get(&hash(rest)).map(|i| self.domain_lists[*i as usize]) {
+                let category = if l.category == Category::Tracker { guess_category(host) } else { l.category };
+                return Some(Verdict { category, rule: format!("||{rest}^"), list: l.name, redirect: None });
+            }
+            match rest.split_once('.') { Some((_, r)) if r.contains('.') => rest = r, _ => return None }
+        }
+    }
+
+    pub fn page(&self, url: &str) -> UrlSpecificResources { self.engine.url_cosmetic_resources(url) }
+
+    pub fn generic_selectors(&self, classes: &[String], ids: &[String], except: &HashSet<String>) -> Vec<String> {
+        self.engine.hidden_class_id_selectors(classes, ids, except)
+    }
+
+    pub fn csp(&self, req: &Request) -> Option<String> { self.engine.get_csp_directives(req) }
+}
+
+/// The domain list does not say what a host does; its name usually does.
+fn guess_category(host: &str) -> Category {
+    let ad = host.split(['.', '-', '_']).any(|p| matches!(p, "ad" | "ads" | "adserver" | "adservice" | "adx" | "banner" | "doubleclick" | "googlesyndication" | "adsystem" | "admob" | "applovin" | "unityads" | "taboola" | "outbrain" | "criteo"));
+    if ad { Category::Ad } else { Category::Tracker }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn sample() -> Shield {
+        let l = |id| lists::by_id(id).unwrap();
+        Shield::build(&[
+            (l("easylist"), "||adnet.example^$third-party\n/banner-ad.\n##.ad-box\nnews.example##.sponsor\nnews.example##.post:has-text(Sponsored)\n@@||good.example^$script".into()),
+            (l("easyprivacy"), "||track.example^\n||news.example/collect?".into()),
+            (l("adguard-url"), "$removeparam=utm_source".into()),
+            (l("hagezi"), "||telemetry.vendor.example^\n||evil.example^\n".into()),
+            (l("threats"), "||evil.example^\n".into()),
+        ], "", vec![])
+    }
+    fn check(s: &Shield, u: &str, src: &str, t: &str) -> Decision { s.check(&Shield::request(u, src, t, "GET").unwrap()) }
+
+    #[test]
+    fn tells_trackers_from_ads() {
+        let s = sample();
+        let Decision::Block(v) = check(&s, "https://track.example/p.gif", "https://news.example/", "image") else { panic!() };
+        assert_eq!((v.category, v.list, v.rule.as_str()), (Category::Tracker, "EasyPrivacy", "||track.example^"));
+        let Decision::Block(v) = check(&s, "https://x.adnet.example/a.js", "https://news.example/", "script") else { panic!() };
+        assert_eq!(v.category, Category::Ad);
+        assert!(matches!(check(&s, "https://news.example/app.js", "https://news.example/", "script"), Decision::Allow { rewritten: None }));
+    }
+
+    #[test]
+    fn strips_tracking_parameters() {
+        let Decision::Allow { rewritten: Some(u) } = check(&sample(), "https://news.example/a?utm_source=x&id=4", "https://news.example/", "document") else { panic!() };
+        assert_eq!(u, "https://news.example/a?id=4");
+    }
+
+    #[test]
+    fn hosts_without_opening_traffic() {
+        let s = sample();
+        assert_eq!(s.check_host("eu.telemetry.vendor.example").unwrap().rule, "||telemetry.vendor.example^");
+        assert_eq!(s.check_host("track.example").unwrap().list, "EasyPrivacy");
+        assert!(matches!(check(&s, "https://telemetry.vendor.example/x", "https://news.example/", "script"), Decision::Block(_)));
+        // On the company's own site it is first-party and works.
+        assert!(matches!(check(&s, "https://telemetry.vendor.example/x", "https://www.vendor.example/", "script"), Decision::Allow { .. }));
+        assert!(s.check_host("vendor.example").is_none());
+        // A dangerous site is stopped even when it is opened directly.
+        let Decision::Block(v) = check(&s, "https://evil.example/", "https://evil.example/", "document") else { panic!() };
+        assert_eq!((v.category, v.list), (Category::Malware, "HaGeZi Threat Intelligence"));
+        assert!(matches!(check(&s, "https://telemetry.vendor.example/", "https://telemetry.vendor.example/", "document"), Decision::Allow { .. }));
+        assert!(s.check_host("news.example").is_none());
+    }
+
+    #[test]
+    fn page_rules() {
+        let s = sample();
+        let p = s.page("https://news.example/x");
+        assert!(p.hide_selectors.contains(".sponsor"));
+        assert_eq!(p.procedural_actions.len(), 1);
+        assert_eq!(s.generic_selectors(&["ad-box".into()], &[], &p.exceptions), vec![".ad-box"]);
+    }
+}
