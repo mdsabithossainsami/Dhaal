@@ -20,6 +20,14 @@ pub struct App {
 
 const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "librewolf.exe", "opera.exe", "vivaldi.exe", "arc.exe", "zen.exe", "waterfox.exe", "thorium.exe", "chromium.exe", "browser.exe", "floorp.exe", "iexplore.exe", "ungoogled-chromium.exe", "cent.exe", "maxthon.exe", "palemoon.exe", "comet.exe", "whale.exe"];
 
+/// Windows' own tools for running scripts. At home they never need the internet, but malware loads its next part with them.
+const SCRIPT_TOOLS: &[&str] = &["mshta.exe", "wscript.exe", "cscript.exe", "regsvr32.exe", "certutil.exe", "cmstp.exe", "installutil.exe", "regasm.exe", "regsvcs.exe", "msxsl.exe"];
+
+impl App {
+    /// The name of the script tool, if this is one.
+    pub fn script_tool(&self) -> Option<&'static str> { let n = file_name(&self.id); SCRIPT_TOOLS.iter().copied().find(|t| *t == n) }
+}
+
 #[derive(Default)]
 pub struct Procs {
     cache: Mutex<HashMap<u32, (Instant, Arc<App>)>>,

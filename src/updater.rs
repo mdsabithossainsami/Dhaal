@@ -27,9 +27,11 @@ struct Release { tag_name: String, #[serde(default)] body: Option<String>, asset
 #[derive(Deserialize)]
 struct Asset { name: String, browser_download_url: String }
 
-fn numbers(v: &str) -> Option<[u32; 3]> {
+/// Year, month, day and edition. The tag on GitHub leaves the edition out, because Dhaal 0.2.0 knows only versions of three
+/// numbers; a second release on the same day carries it.
+fn numbers(v: &str) -> Option<[u32; 4]> {
     let mut p = v.trim_start_matches('v').split('.').map(|n| n.parse().ok());
-    let out = [p.next()??, p.next()??, p.next()??];
+    let out = [p.next()??, p.next()??, p.next()??, p.next().unwrap_or(Some(0))?];
     p.next().is_none().then_some(out)
 }
 pub fn newer(there: &str, here: &str) -> bool { matches!((numbers(there), numbers(here)), (Some(a), Some(b)) if a > b) }
@@ -84,9 +86,11 @@ impl Updater {
         let setup = net.get_within(&url(SETUP)?, Duration::from_secs(1200)).await?;
         verify(KEY, &version, &setup, &sig)?;
         let file = Self::file(dir);
+        // Nothing else may lie next to a program that is about to run.
+        let _ = fs::remove_dir_all(file.parent().unwrap());
         fs::create_dir_all(file.parent().unwrap())?;
-        fs::write(&file, &setup)?;
-        fs::write(file.with_extension("sig"), sig)?;
+        crate::settings::write_safely(&file, &setup)?;
+        crate::settings::write_safely(&file.with_extension("sig"), sig.as_bytes())?;
         self.state.lock().ready = true;
         Ok(())
     }
@@ -94,12 +98,17 @@ impl Updater {
     /// Starts the installer without questions. It stops this copy, replaces it and starts the new one,
     /// with its window when `show` is set.
     pub fn install(&self, dir: &Path, show: bool) -> Result<()> {
-        let version = { let s = self.state.lock(); if !s.ready { bail!("no update is ready"); } s.version.clone().unwrap_or_default() };
+        // Whatever comes of it: a file that does not work is fetched anew instead of being tried again and again.
+        let version = { let mut s = self.state.lock(); if !std::mem::take(&mut s.ready) { bail!("no update is ready"); } s.version.clone().unwrap_or_default() };
         let file = Self::file(dir);
-        // The file waited on the disk; look again that it is still the one that was signed.
-        verify(KEY, &version, &fs::read(&file)?, &fs::read_to_string(file.with_extension("sig"))?)?;
+        // The file waited on the disk; look again that it is still the one that was signed. While this handle is open
+        // nobody can put another one in its place.
+        use std::{io::Read, os::windows::fs::OpenOptionsExt};
+        let mut held = fs::OpenOptions::new().read(true).share_mode(1 /* others may read */).open(&file)?;
+        let mut setup = vec![];
+        held.read_to_end(&mut setup)?;
+        verify(KEY, &version, &setup, &fs::read_to_string(file.with_extension("sig"))?)?;
         std::process::Command::new(&file).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", if show { "/SHOW=1" } else { "/SHOW=0" }]).spawn()?;
-        self.state.lock().ready = false;
         Ok(())
     }
 }
@@ -112,7 +121,24 @@ mod tests {
     #[test]
     fn versions() {
         assert!(newer("v0.10.0", "0.9.9") && newer("1.0.0", "0.99.99"));
-        for v in ["0.2.0", "v0.1.9", "nightly", "1.2", "1.2.3.4", ""] { assert!(!newer(v, "0.2.0"), "{v}"); }
+        for here in ["0.2.0", "0.4.0"] { assert!(newer("v26.12.24", here)); }
+        // Its own release is not an update, or it would install itself for ever.
+        assert!(!newer("v26.12.24", env!("DHAAL_VERSION")) && !newer("v26.12.24.4", "26.12.24.4"));
+        assert!(newer("v26.12.24.5", "26.12.24.4") && newer("v26.12.25", "26.12.24.9") && newer("v27.1.1", "26.12.24.4"));
+        for v in ["0.2.0", "v0.1.9", "nightly", "1.2", "1.2.3.4.5", "1.2.3.x", ""] { assert!(!newer(v, "0.2.0"), "{v}"); }
+    }
+
+    #[test]
+    fn a_changed_setup_is_not_started_and_not_tried_again() {
+        let dir = std::env::temp_dir().join(format!("dhaal-changed-{}", std::process::id()));
+        let (u, f) = (Updater::default(), Updater::file(&dir));
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(&f, "not a setup").unwrap();
+        fs::write(f.with_extension("sig"), BASE64_STANDARD.encode([0; 64])).unwrap();
+        *u.state.lock() = State { ready: true, version: Some("9.9.9".into()), ..Default::default() };
+        assert!(u.install(&dir, false).unwrap_err().to_string().contains("not signed"));
+        assert!(u.install(&dir, false).unwrap_err().to_string().contains("no update"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -122,7 +148,7 @@ mod tests {
         let sig = BASE64_STANDARD.encode(k.sign(statement("0.3.0", b"setup").as_bytes()).as_ref());
         verify(&key, "0.3.0", b"setup", &sig).unwrap();
         assert!(verify(&key, "0.3.0", b"setuq", &sig).is_err());
-        assert!(verify(&key, "0.4.0", b"setup", &sig).is_err());
+        assert!(verify(&key, "0.3.1", b"setup", &sig).is_err());
         assert!(verify(KEY, "0.3.0", b"setup", &sig).is_err());
     }
 

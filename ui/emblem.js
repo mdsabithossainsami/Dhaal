@@ -46,52 +46,74 @@ function mark(on) {
   return m;
 }
 
+/// How far the flower has turned, so that a new picture of the shield goes on where the last one was.
+let turned = 0;
+
 /// The big shield on the overview. Trackers fly in; while the shield is up they bounce off the turning
 /// flower, and while it is down they drift straight past. Every request really blocked sends one more.
+/// Everything moves by the time that has passed, never by the number of pictures drawn, so it runs at the
+/// same speed and as smoothly as the screen can show it.
 function stage(box, on) {
   const canvas = document.createElement('canvas'), g = canvas.getContext('2d'), shield = mark(on), flower = shield.lastChild;
   box.replaceChildren(canvas, shield);
-  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let w = 0, h = 0, R = 0, balls = [], rings = [], waiting = [], push = 0, spin = null, last = 0, next = 0;
-  const kinds = ['tracker', 'tracker', 'ad'], css = getComputedStyle(document.documentElement), colour = k => css.getPropertyValue('--' + k).trim() || '#fff';
-  const size = () => { const d = devicePixelRatio || 1; w = box.clientWidth; h = box.clientHeight; canvas.width = w * d; canvas.height = h * d; g.setTransform(d, 0, 0, d, 0, 0); R = shield.offsetWidth / 2 * .97; };
-  function add(kind) {
-    const a = Math.random() * Math.PI * 2, far = Math.min(w, h) * .5, aim = on ? .35 : 1.1, v = 70 + Math.random() * 60;
-    const x = w / 2 + Math.cos(a) * far, y = h / 2 + Math.sin(a) * far, b = Math.atan2(h / 2 + (Math.random() - .5) * R * 2 * aim - y, w / 2 + (Math.random() - .5) * R * 2 * aim - x);
-    balls.push({ x, y, vx: Math.cos(b) * v, vy: Math.sin(b) * v, r: 3 + Math.random() * 3.2, c: colour(kind), life: 1, hit: false, age: 0 });
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches, TURN = Math.PI * 2;
+  let w = 0, h = 0, R = 0, dpr = 0, balls = [], rings = [], waiting = [], push = 0, speed = on ? 26 : 0, last = 0, next = 0;
+  const kinds = ['tracker', 'tracker', 'ad'], css = getComputedStyle(document.documentElement), known = {}, colour = k => known[k] ||= css.getPropertyValue('--' + k).trim() || '#fff';
+  const soft = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+  function size() {
+    dpr = devicePixelRatio || 1; w = box.clientWidth; h = box.clientHeight;
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.lineCap = 'round';
+    R = shield.offsetWidth / 2 * .97;
   }
-  function hit(b, nx, ny) {
-    // Thrown back along the rim's normal, with some of the flower's spin.
-    const v = 190 + Math.random() * 110;
-    b.vx = nx * v - ny * 90; b.vy = ny * v + nx * 90; b.hit = true; push = Math.min(push + 60, 220);
-    rings.push({ a: Math.atan2(ny, nx), c: b.c, life: 1 });
+  function add(kind) {
+    const a = Math.random() * TURN, far = Math.min(w, h) * .5, aim = on ? .35 : 1.1, v = 70 + Math.random() * 50;
+    const x = w / 2 + Math.cos(a) * far, y = h / 2 + Math.sin(a) * far, b = Math.atan2(h / 2 + (Math.random() - .5) * R * 2 * aim - y, w / 2 + (Math.random() - .5) * R * 2 * aim - x);
+    balls.push({ x, y, vx: Math.cos(b) * v, vy: Math.sin(b) * v, r: 3 + Math.random() * 3, c: colour(kind), life: 1, hit: 0, age: 0 });
+  }
+  function bounce(b, d) {
+    // Put back on the rim, then thrown along its normal with some of the flower's spin.
+    const nx = (b.x - w / 2) / d, ny = (b.y - h / 2) / d, v = 170 + Math.random() * 90;
+    b.x = w / 2 + nx * (R + b.r); b.y = h / 2 + ny * (R + b.r);
+    b.vx = nx * v - ny * 80; b.vy = ny * v + nx * 80; b.hit = 1; push = Math.min(push + 55, 190);
+    rings.push({ a: Math.atan2(ny, nx), c: b.c, age: 0 });
   }
   function frame(t) {
     if (!canvas.isConnected) return;
-    if (t - last < 20) return void requestAnimationFrame(frame);
-    const dt = Math.min(.05, (t - last) / 1000 || 0); last = t;
-    if (canvas.clientWidth !== w || !R) size();
-    if (t > next) { next = t + (waiting.length ? 110 : on ? 620 : 900); add(waiting.shift() || kinds[Math.floor(Math.random() * kinds.length)]); }
-    // A hit gives the flower a push.
-    if (on && push) { spin = spin || flower.getAnimations()[0]; push = push < 2 ? 0 : push * .97; if (spin) spin.playbackRate = 1 + push / 24; }
+    const dt = last ? Math.min(.05, (t - last) / 1000) : 0;
+    last = t;
+    if (box.clientWidth !== w || box.clientHeight !== h || devicePixelRatio !== dpr) size();
+    if (t > next) { next = t + (waiting.length ? 110 : on ? 560 + Math.random() * 160 : 900); add(waiting.shift() || kinds[Math.floor(Math.random() * kinds.length)]); }
+    // A hit gives the flower a push. Its speed swells and dies away instead of jumping.
+    if (on) {
+      push *= Math.exp(-1.1 * dt);
+      speed += (26 + push - speed) * (1 - Math.exp(-7 * dt));
+      turned = (turned + speed * dt) % 360;
+      flower.style.transform = `rotate(${turned.toFixed(3)}deg)`;
+    }
     g.clearRect(0, 0, w, h);
+    const edge = Math.min(w, h) * .5;
     for (const b of balls) {
-      b.age += dt; b.x += b.vx * dt; b.y += b.vy * dt;
-      const dx = b.x - w / 2, dy = b.y - h / 2, d = Math.hypot(dx, dy);
-      if (on && !b.hit && d < R + b.r) hit(b, dx / d, dy / d);
-      if (b.hit) { b.life -= dt * 1.25; b.vx *= .985; b.vy *= .985; } else if (d > Math.min(w, h) * .56) b.life = 0;
+      b.age += dt;
+      if (b.hit) { const slow = Math.exp(-1.5 * dt); b.vx *= slow; b.vy *= slow; b.life -= dt * 1.15; }
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      const d = Math.hypot(b.x - w / 2, b.y - h / 2) || 1;
+      if (on && !b.hit && d < R + b.r) bounce(b, d); else if (!b.hit && d > edge * 1.12) b.life = 0;
       if (b.life <= 0) continue;
-      const alpha = Math.min(1, b.age * 2) * b.life * (on ? 1 : .55) * Math.max(0, Math.min(1, (Math.min(w, h) * .5 - d) / 22)), tail = g.createLinearGradient(b.x, b.y, b.x - b.vx * .16, b.y - b.vy * .16);
+      const alpha = soft(b.age * 2.2) * soft(b.life * 1.3) * (on ? 1 : .55) * soft((edge - d) / 26), r = b.r * (b.hit ? .55 + .45 * b.life : 1);
+      if (alpha <= .01) continue;
+      const tx = b.x - b.vx * .17, ty = b.y - b.vy * .17, tail = g.createLinearGradient(b.x, b.y, tx, ty);
       tail.addColorStop(0, b.c); tail.addColorStop(1, 'transparent');
-      g.globalAlpha = alpha * .5; g.strokeStyle = tail; g.lineWidth = b.r * 1.3; g.lineCap = 'round'; g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(b.x - b.vx * .16, b.y - b.vy * .16); g.stroke();
-      g.globalAlpha = alpha; g.fillStyle = b.c; g.beginPath(); g.arc(b.x, b.y, b.r * (b.hit ? .5 + b.life / 2 : 1), 0, 7); g.fill();
+      g.globalAlpha = alpha * .45; g.strokeStyle = tail; g.lineWidth = r * 1.4; g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(tx, ty); g.stroke();
+      g.globalAlpha = alpha; g.fillStyle = b.c; g.beginPath(); g.arc(b.x, b.y, r, 0, TURN); g.fill();
     }
     for (const r of rings) {
-      r.life -= dt * 2.4; if (r.life <= 0) continue;
-      g.globalAlpha = r.life * .9; g.strokeStyle = r.c; g.lineWidth = 3 * r.life; g.beginPath(); g.arc(w / 2, h / 2, R + 3 + (1 - r.life) * 14, r.a - .42, r.a + .42); g.stroke();
+      r.age += dt * 1.7;
+      const out = 1 - (1 - Math.min(1, r.age)) ** 3, left = 1 - soft(r.age);
+      if (left <= 0) continue;
+      g.globalAlpha = left * .8; g.strokeStyle = r.c; g.lineWidth = .6 + 2.6 * left; g.beginPath(); g.arc(w / 2, h / 2, R + 2 + out * 15, r.a - .3 - out * .16, r.a + .3 + out * .16); g.stroke();
     }
     g.globalAlpha = 1;
-    balls = balls.filter(b => b.life > 0); rings = rings.filter(r => r.life > 0);
+    balls = balls.filter(b => b.life > 0); rings = rings.filter(r => r.age < 1);
     requestAnimationFrame(frame);
   }
   if (!still) requestAnimationFrame(frame);

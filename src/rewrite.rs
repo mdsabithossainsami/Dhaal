@@ -254,7 +254,8 @@ impl Rewriter {
                         None => self.by_domain.entry(d.into()).or_default().push(self.html.len() - 1),
                     }
                 }
-            } else if l.contains("replace=/") {
+            // Such a rule can put any script into any page, so only the lists that uBlock itself trusts may use it.
+            } else if def.trusted && l.contains("replace=/") {
                 self.replace.extend(ReplaceRule::parse(def, l));
             }
         }
@@ -368,6 +369,15 @@ mod tests {
         assert_eq!(w.html_rules("a.foo.co.uk").len(), 1);
         assert!(!w.html_rules("x.bar.com").iter().any(|r| r.raw.contains("adblock")));
         assert!(w.html_rules("nobar.com").is_empty());
+    }
+
+    #[test]
+    fn only_trusted_lists_may_rewrite_a_page() {
+        for (id, n) in [("ubo-filters", 1), ("indian", 0), ("easylist", 0)] {
+            let mut w = Rewriter::default();
+            w.add_list(list(id), "||a.com^$replace=/x/<script src=evil>/");
+            assert_eq!(w.counts().0, n, "{id}");
+        }
     }
 
     #[test]

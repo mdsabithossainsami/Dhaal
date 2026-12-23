@@ -28,6 +28,10 @@ pub enum Kind {
     Rules,
     /// `||domain^` only. All there is for sealed traffic, and a second check for third-party requests in pages.
     Domains,
+    /// Addresses of dangerous servers. They count when a server is called by its bare address, as malware likes to do.
+    Addresses,
+    /// Whole networks run by criminals. Every connection is checked against them.
+    Networks,
 }
 
 pub struct ListDef {
@@ -36,7 +40,7 @@ pub struct ListDef {
     pub url: &'static str,
     pub category: Category,
     pub kind: Kind,
-    /// May use uBlock's `trusted-*` scriptlets.
+    /// May use uBlock's `trusted-*` scriptlets and rewrite pages with `$replace`.
     pub trusted: bool,
     pub default_on: bool,
     /// The shield does not work properly without it, so it cannot be switched off.
@@ -51,11 +55,17 @@ const fn domains(id: &'static str, name: &'static str, url: &'static str, catego
     ListDef { id, name, url, category, kind: Kind::Domains, trusted: false, default_on: true, core: false }
 }
 
+/// Addresses instead of names.
+const fn addresses(id: &'static str, name: &'static str, url: &'static str, kind: Kind) -> ListDef {
+    ListDef { id, name, url, category: Category::Malware, kind, trusted: false, default_on: true, core: false }
+}
+
 pub const LISTS: &[ListDef] = &[
     rules("easylist", "EasyList", "https://easylist.to/easylist/easylist.txt", Category::Ad, false, true, true),
     rules("ubo-filters", "uBlock filters – Ads", "https://ublockorigin.github.io/uAssets/filters/filters.min.txt", Category::Ad, true, true, true),
     rules("ubo-quick", "uBlock filters – Quick fixes", "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt", Category::Ad, true, true, true),
     rules("ubo-unbreak", "uBlock filters – Unbreak", "https://ublockorigin.github.io/uAssets/filters/unbreak.txt", Category::Ad, true, true, true),
+    rules("mobile", "AdGuard Mobile & app ads", "https://filters.adtidy.org/extension/ublock/filters/11.txt", Category::Ad, false, true, false),
     rules("brave", "Brave specific", "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-specific.txt", Category::Ad, true, true, false),
     rules("easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt", Category::Tracker, false, true, true),
     rules("ubo-privacy", "uBlock filters – Privacy", "https://ublockorigin.github.io/uAssets/filters/privacy.txt", Category::Tracker, true, true, true),
@@ -70,8 +80,12 @@ pub const LISTS: &[ListDef] = &[
     rules("popups", "AdGuard Popups", "https://filters.adtidy.org/extension/ublock/filters/19.txt", Category::Annoyance, false, false, false),
     rules("social", "Fanboy Social buttons", "https://secure.fanboy.co.nz/fanboy-social_ubo.txt", Category::Annoyance, false, false, false),
     domains("lowe", "Peter Lowe's ad servers", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext", Category::Ad),
+    domains("popupads", "HaGeZi Pop-up ads", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/popupads.txt", Category::Ad),
     domains("office", "HaGeZi Windows & Office trackers", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.winoffice.txt", Category::Tracker),
-    domains("threats", "HaGeZi Threat Intelligence", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.mini.txt", Category::Malware),
+    domains("threats", "HaGeZi Threat Intelligence", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.medium.txt", Category::Malware),
+    domains("fake", "HaGeZi Fake shops & traps", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/fake.txt", Category::Malware),
+    addresses("threat-ips", "HaGeZi Threat addresses", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/tif.txt", Kind::Addresses),
+    addresses("drop", "Spamhaus DROP (criminal networks)", "https://www.spamhaus.org/drop/drop.txt", Kind::Networks),
     domains("phishing", "Phishing sites", "https://malware-filter.gitlab.io/malware-filter/phishing-filter-agh.txt", Category::Malware),
     domains("scam", "Scam sites", "https://raw.githubusercontent.com/durablenapkin/scamblocklist/master/adguard.txt", Category::Malware),
     ListDef { id: "hagezi", name: "HaGeZi Pro", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt", category: Category::Tracker, kind: Kind::Domains, trusted: false, default_on: true, core: false },
@@ -119,8 +133,18 @@ pub fn preprocess(text: &str) -> String {
     out
 }
 
+/// First and last address of a line such as `1.2.3.0/24 ; note` or `1.2.3.4`.
+pub fn network(line: &str) -> Option<(u32, u32)> {
+    let what = line.split([';', '#', ' ', '\t']).next()?;
+    let (ip, bits) = match what.split_once('/') { Some((ip, b)) => (ip, b.parse::<u32>().ok().filter(|b| (8..=32).contains(b))?), None => (what, 32) };
+    let ip = u32::from(ip.parse::<std::net::Ipv4Addr>().ok()?);
+    let rest = u32::MAX.checked_shr(bits).unwrap_or(0);
+    Some((ip & !rest, ip | rest))
+}
+
 /// Rejects error pages and truncated downloads before they replace a working list.
-pub fn looks_valid(text: &str) -> bool {
+pub fn looks_valid(kind: Kind, text: &str) -> bool {
+    if matches!(kind, Kind::Addresses | Kind::Networks) { return text.lines().filter(|l| network(l).is_some()).count() >= 100; }
     let head = text.trim_start().get(..200.min(text.trim_start().len())).unwrap_or("").to_ascii_lowercase();
     !head.starts_with("<!doctype") && !head.starts_with("<html")
         && text.lines().filter(|l| l.contains("##") || l.contains("||") || l.contains("#@#")).count() >= 10
@@ -140,7 +164,17 @@ mod tests {
 
     #[test]
     fn rejects_error_pages() {
-        assert!(!looks_valid("<!DOCTYPE html><html>||a^ ||b^</html>"));
-        assert!(looks_valid(&"||ads.example^\n".repeat(12)));
+        assert!(!looks_valid(Kind::Rules, "<!DOCTYPE html><html>||a^ ||b^</html>"));
+        assert!(looks_valid(Kind::Rules, &"||ads.example^\n".repeat(12)));
+        assert!(looks_valid(Kind::Networks, &"1.2.3.0/24 ; SBL1\n".repeat(100)) && !looks_valid(Kind::Addresses, &"||ads.example^\n".repeat(200)));
+    }
+
+    #[test]
+    fn reads_addresses() {
+        let ip = |s: &str| u32::from(s.parse::<std::net::Ipv4Addr>().unwrap());
+        assert_eq!(network("1.2.3.77/24 ; SBL1"), Some((ip("1.2.3.0"), ip("1.2.3.255"))));
+        assert_eq!(network("1.2.3.4"), Some((ip("1.2.3.4"), ip("1.2.3.4"))));
+        // Never a large part of the internet, whatever a list says.
+        for bad in ["0.0.0.0/0", "1.0.0.0/7", "; note", "", "1.2.3", "::1", "1.2.3.4/40"] { assert_eq!(network(bad), None, "{bad}"); }
     }
 }

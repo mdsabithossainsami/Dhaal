@@ -1,8 +1,8 @@
 //! What each program tried to send and what was stopped. Written to disk: servers that are on a
 //! filter list, and (unless switched off) the websites that used them. Other browsing is counted, never named.
 
-use crate::{companies, lists::Category, procs::App};
-use parking_lot::Mutex;
+use crate::{companies, hidden::Hidden, lists::Category, procs::App};
+use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::{collections::{HashMap, VecDeque}, path::Path, sync::atomic::{AtomicBool, AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH}};
@@ -22,6 +22,8 @@ pub struct Event {
     pub list: String,
     /// The page the request came from.
     pub site: String,
+    /// From a hidden site: then no name is given.
+    pub hidden: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -33,6 +35,7 @@ struct Pending {
     hours: HashMap<(u64, String), Count>,
     hosts: HashMap<(String, String, &'static str), (u64, u64)>,
     sites: HashMap<(String, &'static str), (u64, u64)>,
+    saved: HashMap<u64, Saved>,
 }
 
 impl Pending {
@@ -44,6 +47,7 @@ impl Pending {
         }
         for (k, v) in old.hosts { let h = self.hosts.entry(k).or_default(); h.0 += v.0; h.1 += v.1; }
         for (k, v) in old.sites { let s = self.sites.entry(k).or_default(); s.0 += v.0; s.1 += v.1; }
+        for (k, v) in old.saved { self.saved.entry(k).or_default().add(v); }
     }
 }
 
@@ -53,6 +57,7 @@ pub struct Stats {
     live: Mutex<VecDeque<Event>>,
     seq: AtomicU64,
     pub keep_sites: AtomicBool,
+    pub hidden: RwLock<Hidden>,
     /// Rings after every catch, so that the window can show it at once.
     pub news: tokio::sync::Notify,
 }
@@ -69,14 +74,40 @@ pub struct SiteRow { pub site: String, #[serde(flatten)] pub t: Totals }
 pub struct Life { pub since: u64, pub requests: u64, pub blocked: u64 }
 #[derive(Serialize, Debug)]
 pub struct Bucket { pub at: u64, #[serde(flatten)] pub t: Totals }
+/// What was not downloaded and not waited for. An estimate: nobody can weigh what never came.
+#[derive(Serialize, Default, Debug, Clone, Copy, PartialEq)]
+pub struct Saved { pub bytes: u64, pub ms: u64 }
+impl Saved {
+    fn add(&mut self, o: Saved) { self.bytes += o.bytes; self.ms += o.ms; }
+
+    /// One blocked request. The sizes are rounded down from a measurement: seven large sites opened without any blocker in
+    /// December 2026, and the 509 files this shield would have stopped weighed on the wire. The files those would have
+    /// loaded in turn are left out.
+    fn request(kind: &str, browser: bool) -> Self {
+        let bytes = match kind {
+            "script" => 40_000,
+            "image" => 3_000,
+            "subdocument" => 3_500,
+            "ping" => 250,
+            // Too few of these were measured, so they count as the small ones do.
+            _ => 1_500,
+        };
+        // Files load side by side, so each one costs far less than its own loading time. In other apps nobody waits for them.
+        Self { bytes, ms: if browser && kind != "ping" { 50 } else { 0 } }
+    }
+
+    /// An ad cut out of a YouTube video: at least the five seconds until "Skip", and as much video in low quality.
+    fn video() -> Self { Self { bytes: 600_000, ms: 5_000 } }
+}
+
 /// The numbers at one moment. A higher `seq` is newer.
 #[derive(Serialize, Debug)]
-pub struct Pulse { pub seq: u64, pub totals: Totals, pub life: Life, pub events: Vec<Event> }
+pub struct Pulse { pub seq: u64, pub totals: Totals, pub life: Life, pub saved: Saved, pub saved_all: Saved, pub events: Vec<Event> }
 
 pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
 /// `news.example.com` -> `example.com`: what people call a website.
-fn website(host: &str) -> &str {
+pub fn website(host: &str) -> &str {
     if host.parse::<std::net::IpAddr>().is_ok() { return host; }
     addr::parse_domain_name(host).ok().and_then(|d| d.root()).unwrap_or(host)
 }
@@ -98,23 +129,49 @@ fn totals(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Totals> {
 
 impl Stats {
     pub fn open(dir: &Path) -> anyhow::Result<Self> {
+        Self::open_file(dir).or_else(|e| {
+            use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+            // A damaged history must not keep the shield from starting. It is put aside, and counting starts anew.
+            if !matches!(e.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()), Some(DatabaseCorrupt | NotADatabase)) { return Err(e); }
+            std::fs::rename(dir.join("stats.db"), dir.join("stats.broken.db"))?;
+            for f in ["stats.db-wal", "stats.db-shm"] { let _ = std::fs::remove_file(dir.join(f)); }
+            Self::open_file(dir)
+        })
+    }
+
+    fn open_file(dir: &Path) -> anyhow::Result<Self> {
         let db = Connection::open(dir.join("stats.db"))?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS app(id TEXT PRIMARY KEY, name TEXT, path TEXT, last INTEGER);
             CREATE TABLE IF NOT EXISTS hour(at INTEGER, app TEXT, requests INTEGER, ads INTEGER, trackers INTEGER, malware INTEGER, annoyances INTEGER, blocked INTEGER, PRIMARY KEY(at, app)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS host(day INTEGER, app TEXT, host TEXT, category TEXT, seen INTEGER, blocked INTEGER, last INTEGER, PRIMARY KEY(day, app, host, category)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS site(day INTEGER, site TEXT, category TEXT, seen INTEGER, blocked INTEGER, PRIMARY KEY(day, site, category)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS saved(at INTEGER PRIMARY KEY, bytes INTEGER, ms INTEGER);
             CREATE TABLE IF NOT EXISTS life(k TEXT PRIMARY KEY, v INTEGER) WITHOUT ROWID;")?;
-        let old = now().saturating_sub(KEEP_DAYS * 86_400);
-        // Old rows go; only their sums stay, for the count since the first day.
         db.execute("INSERT OR IGNORE INTO life VALUES('since', coalesce((SELECT min(at) FROM hour), ?1))", [now() as i64])?;
+        db.execute("INSERT OR IGNORE INTO life VALUES('saved_since', ?1)", [now() as i64])?;
+        Self::drop_old(&db, now())?;
+        Ok(Self { db: Mutex::new(db), pending: Default::default(), live: Default::default(), seq: AtomicU64::new(1), keep_sites: AtomicBool::new(false), hidden: Default::default(), news: Default::default() })
+    }
+
+    /// Dhaal may run for months without a restart, so this is also called once a day.
+    pub fn tidy(&self) -> anyhow::Result<()> { Self::drop_old(&self.db.lock(), now()) }
+
+    /// Rows older than `KEEP_DAYS` go; only their sums stay, for the count since the first day.
+    /// All of it or nothing: stopped half-way, the same rows would be added to the sums twice.
+    fn drop_old(all: &Connection, now: u64) -> anyhow::Result<()> {
+        let (db, old) = (all.unchecked_transaction()?, now.saturating_sub(KEEP_DAYS * 86_400));
         for k in ["requests", "blocked"] {
             db.execute(&format!("INSERT INTO life VALUES('{k}', (SELECT coalesce(sum({k}),0) FROM hour WHERE at < ?1)) ON CONFLICT(k) DO UPDATE SET v=v+excluded.v"), [old as i64])?;
         }
+        // Older savings become one sum without a date.
+        db.execute("INSERT INTO saved SELECT 0, sum(bytes), sum(ms) FROM saved WHERE at < ?1 AND at > 0 HAVING count(*) > 0 ON CONFLICT(at) DO UPDATE SET bytes=bytes+excluded.bytes, ms=ms+excluded.ms", [old as i64])?;
+        db.execute("DELETE FROM saved WHERE at < ?1 AND at > 0", [old as i64])?;
         db.execute("DELETE FROM site WHERE day < ?1", [old as i64])?;
         db.execute("DELETE FROM hour WHERE at < ?1", [old as i64])?;
         db.execute("DELETE FROM host WHERE day < ?1", [old as i64])?;
-        Ok(Self { db: Mutex::new(db), pending: Default::default(), live: Default::default(), seq: AtomicU64::new(1), keep_sites: AtomicBool::new(false), news: Default::default() })
+        db.commit()?;
+        Ok(())
     }
 
     /// An ordinary request.
@@ -125,19 +182,22 @@ impl Stats {
     }
 
     /// A request that a filter list knows. `blocked` is false when it was let through on the user's wish.
+    /// `kind` is what was asked for: a script, an image and so on.
     #[allow(clippy::too_many_arguments)]
-    pub fn hit(&self, app: &App, host: &str, category: Category, blocked: bool, rule: &str, list: &str, site: &str) {
-        self.note(app, host, category, blocked, rule, list, site, 1);
+    pub fn hit(&self, app: &App, host: &str, kind: &str, category: Category, blocked: bool, rule: &str, list: &str, site: &str) {
+        self.note(app, host, category, blocked, rule, list, site, 1, if blocked { Saved::request(kind, app.browser) } else { Saved::default() });
     }
 
     /// Ads or trackers cut out of an answer. The request itself went through and has been counted by `plain`.
     pub fn cut(&self, app: &App, host: &str, category: Category, rule: &str, list: &str, site: &str) {
-        self.note(app, host, category, true, rule, list, site, 0);
+        let video = rule.contains("adPlacements") && matches!(website(host), "youtube.com" | "youtube-nocookie.com" | "googleapis.com");
+        self.note(app, host, category, true, rule, list, site, 0, if video { Saved::video() } else { Saved::default() });
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn note(&self, app: &App, host: &str, category: Category, blocked: bool, rule: &str, list: &str, site: &str, requests: u64) {
+    fn note(&self, app: &App, host: &str, category: Category, blocked: bool, rule: &str, list: &str, site: &str, requests: u64, saved: Saved) {
         let t = now();
+        let hidden = { let h = self.hidden.read(); h.covers(host) || h.covers(site) };
         {
             let mut p = self.pending.lock();
             p.apps.entry(app.id.clone()).or_insert_with(|| (app.name.clone(), app.path.clone()));
@@ -145,10 +205,13 @@ impl Stats {
             c.requests += requests;
             c.blocked += blocked as u64;
             *match category { Category::Ad => &mut c.ads, Category::Tracker => &mut c.trackers, Category::Malware => &mut c.malware, Category::Annoyance => &mut c.annoyances } += 1;
-            let h = p.hosts.entry((app.id.clone(), host.into(), category.as_str())).or_default();
-            h.0 += 1;
-            h.1 += blocked as u64;
-            if !site.is_empty() && self.keep_sites.load(Ordering::Relaxed) {
+            if saved != Saved::default() { p.saved.entry(t / 3600 * 3600).or_default().add(saved); }
+            if !hidden {
+                let h = p.hosts.entry((app.id.clone(), host.into(), category.as_str())).or_default();
+                h.0 += 1;
+                h.1 += blocked as u64;
+            }
+            if !hidden && !site.is_empty() && self.keep_sites.load(Ordering::Relaxed) {
                 let s = p.sites.entry((website(site).into(), category.as_str())).or_default();
                 s.0 += 1;
                 s.1 += blocked as u64;
@@ -156,10 +219,11 @@ impl Stats {
         }
         let mut live = self.live.lock();
         if live.len() >= 400 { live.pop_front(); }
+        let (host, rule, list, site) = if hidden { ("", "", "", "") } else { (host, rule, list, site) };
         live.push_back(Event {
             seq: self.seq.fetch_add(1, Ordering::Relaxed), time: t, app: app.id.clone(), app_name: app.name.clone(), path: app.path.clone(),
             host: host.into(), company: companies::owner(host), category: category.as_str(), blocked,
-            rule: rule.chars().take(300).collect(), list: list.into(), site: site.into(),
+            rule: rule.chars().take(300).collect(), list: list.into(), site: site.into(), hidden,
         });
         drop(live);
         self.news.notify_one();
@@ -195,9 +259,27 @@ impl Stats {
             tx.prepare_cached("INSERT INTO site VALUES(?1,?2,?3,?4,?5) ON CONFLICT(day,site,category) DO UPDATE SET seen=seen+?4, blocked=blocked+?5")?
                 .execute(params![day as i64, site, cat, *seen as i64, *blocked as i64])?;
         }
+        for (at, s) in &p.saved {
+            tx.prepare_cached("INSERT INTO saved VALUES(?1,?2,?3) ON CONFLICT(at) DO UPDATE SET bytes=bytes+?2, ms=ms+?3")?.execute(params![*at as i64, s.bytes as i64, s.ms as i64])?;
+        }
         tx.commit()?;
         Ok(())
     }
+
+    pub fn saved(&self, since: u64, until: u64) -> anyhow::Result<Saved> {
+        let db = self.db.lock();
+        self.saved_of(&db, since, until)
+    }
+
+    fn saved_of(&self, db: &Connection, since: u64, until: u64) -> anyhow::Result<Saved> {
+        let mut s = db.prepare_cached("SELECT coalesce(sum(bytes),0), coalesce(sum(ms),0) FROM saved WHERE at >= ?1 AND at < ?2")?
+            .query_row([sql(since), sql(until)], |r| Ok(Saved { bytes: r.get::<_, i64>(0)? as u64, ms: r.get::<_, i64>(1)? as u64 }))?;
+        for (at, v) in &self.pending.lock().saved { if *at >= since && *at < until { s.add(*v); } }
+        Ok(s)
+    }
+
+    /// The day the savings started to be counted.
+    pub fn saved_since(&self) -> u64 { self.db.lock().query_row("SELECT v FROM life WHERE k='saved_since'", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as u64 }
 
     pub fn totals(&self, since: u64, until: u64) -> anyhow::Result<Totals> {
         self.flush()?;
@@ -217,7 +299,7 @@ impl Stats {
             Ok(t)
         };
         let life = Self::life_of(&db, &sum(0)?);
-        Ok(Pulse { seq, totals: sum(since)?, life, events: self.live(after) })
+        Ok(Pulse { seq, totals: sum(since)?, life, saved: self.saved_of(&db, since, u64::MAX)?, saved_all: self.saved_of(&db, 0, u64::MAX)?, events: self.live(after) })
     }
 
     /// Grows with every catch.
@@ -239,12 +321,13 @@ impl Stats {
     pub fn hosts(&self, app: Option<&str>, since: u64, until: u64) -> anyhow::Result<Vec<HostRow>> {
         self.flush()?;
         let db = self.db.lock();
-        let mut q = db.prepare_cached("SELECT host, category, sum(seen), sum(blocked), max(last) FROM host WHERE (?1 IS NULL OR app=?1) AND day >= ?2 AND day < ?3 GROUP BY host, category ORDER BY sum(seen) DESC LIMIT 300")?;
+        let mut q = db.prepare_cached("SELECT host, category, sum(seen), sum(blocked), max(last) FROM host WHERE (?1 IS NULL OR app=?1) AND day >= ?2 AND day < ?3 GROUP BY host, category ORDER BY sum(seen) DESC")?;
         let rows = q.query_map(params![app, local_day(since) as i64, sql(until)], |r| {
             let host: String = r.get(0)?;
             Ok(HostRow { company: companies::owner(&host), host, category: r.get(1)?, seen: r.get::<_, i64>(2)? as u64, blocked: r.get::<_, i64>(3)? as u64, last: r.get::<_, i64>(4)? as u64 })
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let hidden = self.hidden.read();
+        Ok(rows.filter(|r| !r.as_ref().is_ok_and(|r| hidden.covers(&r.host))).take(300).collect::<Result<_, _>>()?)
     }
 
     /// Websites by how many ads and trackers they brought along.
@@ -252,9 +335,10 @@ impl Stats {
         self.flush()?;
         let db = self.db.lock();
         let kind = |k: &str| format!("sum(CASE category WHEN '{k}' THEN seen ELSE 0 END)");
-        let mut q = db.prepare_cached(&format!("SELECT site, sum(seen), {}, {}, {}, {}, sum(blocked) FROM site WHERE day >= ?1 AND day < ?2 GROUP BY site ORDER BY sum(seen) DESC LIMIT 300", kind("ad"), kind("tracker"), kind("malware"), kind("annoyance")))?;
+        let mut q = db.prepare_cached(&format!("SELECT site, sum(seen), {}, {}, {}, {}, sum(blocked) FROM site WHERE day >= ?1 AND day < ?2 GROUP BY site ORDER BY sum(seen) DESC", kind("ad"), kind("tracker"), kind("malware"), kind("annoyance")))?;
         let rows = q.query_map(params![local_day(since) as i64, sql(until)], |r| Ok(SiteRow { site: r.get(0)?, t: totals(r, 1)? }))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let hidden = self.hidden.read();
+        Ok(rows.filter(|r| !r.as_ref().is_ok_and(|r| hidden.covers(&r.site))).take(300).collect::<Result<_, _>>()?)
     }
 
     pub fn life(&self) -> anyhow::Result<Life> {
@@ -262,9 +346,29 @@ impl Stats {
         Ok(Self::life_of(&self.db.lock(), &now))
     }
 
+    /// Erases every row that names a site for which `which` says yes. The totals stay: they name nobody.
+    pub fn forget(&self, which: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+        // The database first, as in `flush`, so that nothing slips from memory to disk in between.
+        let mut db = self.db.lock();
+        {
+            let mut p = self.pending.lock();
+            p.sites.retain(|k, _| !which(&k.0));
+            p.hosts.retain(|k, _| !which(&k.1));
+        }
+        self.live.lock().retain(|e| !which(&e.host) && !which(&e.site));
+        let tx = db.transaction()?;
+        for (table, column) in [("site", "site"), ("host", "host")] {
+            let names: Vec<String> = tx.prepare(&format!("SELECT DISTINCT {column} FROM {table}"))?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            for n in names.iter().filter(|n| which(n)) { tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [n])?; }
+        }
+        tx.commit()?;
+        db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
     pub fn forget_sites(&self) -> anyhow::Result<()> {
         self.pending.lock().sites.clear();
-        self.db.lock().execute_batch("DELETE FROM site; VACUUM;")?;
+        self.db.lock().execute_batch("DELETE FROM site; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
 
@@ -276,13 +380,20 @@ impl Stats {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn live(&self, after: u64) -> Vec<Event> { self.live.lock().iter().filter(|e| e.seq > after).cloned().collect() }
+    pub fn live(&self, after: u64) -> Vec<Event> {
+        let h = self.hidden.read();
+        self.live.lock().iter().filter(|e| e.seq > after).cloned().map(|e| {
+            if e.hidden || !h.covers(&e.host) && !h.covers(&e.site) { return e; }
+            // Hidden only after it was caught.
+            Event { host: String::new(), company: None, rule: String::new(), list: String::new(), site: String::new(), hidden: true, ..e }
+        }).collect()
+    }
 
     pub fn clear(&self) -> anyhow::Result<()> {
         *self.pending.lock() = Default::default();
         self.live.lock().clear();
-        self.db.lock().execute_batch("DELETE FROM hour; DELETE FROM host; DELETE FROM app; DELETE FROM site; DELETE FROM life; VACUUM;")?;
-        self.db.lock().execute("INSERT INTO life VALUES('since', ?1)", [now() as i64])?;
+        self.db.lock().execute_batch("DELETE FROM hour; DELETE FROM host; DELETE FROM app; DELETE FROM site; DELETE FROM saved; DELETE FROM life; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.db.lock().execute("INSERT INTO life VALUES('since', ?1), ('saved_since', ?1)", [now() as i64])?;
         Ok(())
     }
 }
@@ -290,6 +401,18 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_history_is_put_aside() {
+        let dir = std::env::temp_dir().join(format!("dhaal-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stats.db"), vec![7u8; 9000]).unwrap();
+        let s = Stats::open(&dir).unwrap();
+        assert_eq!(s.totals(0, u64::MAX).unwrap(), Totals::default());
+        assert!(dir.join("stats.broken.db").exists());
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Many connections count at once while the disk is written and the window reads: nothing is lost,
     /// nothing is counted twice, and the number never goes back.
@@ -303,7 +426,7 @@ mod tests {
         std::thread::scope(|sc| {
             sc.spawn(|| while !done.load(Ordering::Relaxed) { s.flush().unwrap(); });
             sc.spawn(|| { let mut last = 0; while !done.load(Ordering::Relaxed) { let n = s.pulse(0, u64::MAX).unwrap().totals.blocked; assert!(n >= last, "{n} after {last}"); last = n; } });
-            let work: Vec<_> = (0..8).map(|_| sc.spawn(|| for i in 0..500 { if i % 5 == 0 { s.plain(&a); s.cut(&a, "v.com", Category::Ad, "r", "l", ""); } else { s.hit(&a, "x.com", Category::Tracker, true, "r", "l", ""); } })).collect();
+            let work: Vec<_> = (0..8).map(|_| sc.spawn(|| for i in 0..500 { if i % 5 == 0 { s.plain(&a); s.cut(&a, "v.com", Category::Ad, "r", "l", ""); } else { s.hit(&a, "x.com", "script", Category::Tracker, true, "r", "l", ""); } })).collect();
             for w in work { w.join().unwrap(); }
             done.store(true, Ordering::Relaxed);
         });
@@ -320,10 +443,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let s = Stats::open(&dir).unwrap();
         let a = App { id: "a".into(), name: "A".into(), path: "a".into(), browser: true };
-        s.hit(&a, "x.com", Category::Ad, true, "r", "l", "");
+        s.hit(&a, "x.com", "script", Category::Ad, true, "r", "l", "");
         s.db.lock().execute_batch("ALTER TABLE host RENAME TO away").unwrap();
         assert!(s.flush().is_err());
-        s.hit(&a, "x.com", Category::Ad, true, "r", "l", "");
+        s.hit(&a, "x.com", "script", Category::Ad, true, "r", "l", "");
         assert_eq!(s.pulse(0, 0).unwrap().totals.blocked, 2);
         s.db.lock().execute_batch("ALTER TABLE away RENAME TO host").unwrap();
         assert_eq!((s.totals(0, u64::MAX).unwrap().blocked, s.hosts(None, 0, u64::MAX).unwrap()[0].seen), (2, 2));
@@ -338,11 +461,11 @@ mod tests {
         let s = Stats::open(&dir).unwrap();
         let a = App { id: "c:\\a.exe".into(), name: "A".into(), path: "C:\\a.exe".into(), browser: true };
         let b = App { id: "c:\\b.exe".into(), name: "B".into(), ..a.clone() };
-        for _ in 0..3 { s.hit(&a, "google-analytics.com", Category::Tracker, true, "||google-analytics.com^", "EasyPrivacy", "secret-site.example"); }
-        s.hit(&a, "ads.x.com", Category::Ad, false, "r", "l", "");
+        for _ in 0..3 { s.hit(&a, "google-analytics.com", "script", Category::Tracker, true, "||google-analytics.com^", "EasyPrivacy", "secret-site.example"); }
+        s.hit(&a, "ads.x.com", "script", Category::Ad, false, "r", "l", "");
         s.plain(&a);
         s.flush().unwrap();
-        s.hit(&b, "google-analytics.com", Category::Tracker, true, "r", "l", "");
+        s.hit(&b, "google-analytics.com", "script", Category::Tracker, true, "r", "l", "");
         assert_eq!(s.totals(0, u64::MAX).unwrap(), Totals { requests: 6, ads: 1, trackers: 4, blocked: 4, ..Default::default() });
         let apps = s.apps(0, u64::MAX).unwrap();
         assert_eq!((apps[0].name.as_str(), apps[0].t.trackers, apps[0].hosts), ("A", 3, 2));
@@ -361,12 +484,115 @@ mod tests {
         // With the user's wish, the website is kept too, by its short name.
         let s = Stats::open(&dir).unwrap();
         s.keep_sites.store(true, Ordering::Relaxed);
-        s.hit(&a, "x.ads.example", Category::Ad, true, "r", "l", "www.news.com.bd");
-        s.hit(&a, "x.ads.example", Category::Tracker, false, "r", "l", "news.com.bd");
+        s.hit(&a, "x.ads.example", "script", Category::Ad, true, "r", "l", "www.news.com.bd");
+        s.hit(&a, "x.ads.example", "script", Category::Tracker, false, "r", "l", "news.com.bd");
         let w = s.sites(0, u64::MAX).unwrap();
         assert_eq!((w[0].site.as_str(), w[0].t.clone()), ("news.com.bd", Totals { requests: 2, ads: 1, trackers: 1, blocked: 1, ..Default::default() }));
         s.forget_sites().unwrap();
         assert!(s.sites(0, u64::MAX).unwrap().is_empty());
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn savings_come_only_from_what_was_stopped() {
+        let dir = std::env::temp_dir().join(format!("dhaal-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Stats::open(&dir).unwrap();
+        let web = App { id: "b".into(), name: "B".into(), browser: true, path: "p".into() };
+        let other = App { id: "c".into(), name: "C".into(), browser: false, path: "p".into() };
+        let of = |s: &Stats| s.saved(0, u64::MAX).unwrap();
+        s.plain(&web);
+        s.hit(&web, "x.com", "script", Category::Ad, false, "r", "l", "");
+        assert_eq!(of(&s), Saved::default());
+        s.hit(&web, "x.com", "script", Category::Ad, true, "r", "l", "");
+        s.hit(&web, "x.com", "ping", Category::Tracker, true, "r", "l", "");
+        s.hit(&other, "x.com", "sealed", Category::Tracker, true, "r", "l", "");
+        assert_eq!(of(&s), Saved { bytes: 41_750, ms: 50 });
+        // Only an ad inside a YouTube video counts as a video ad.
+        s.cut(&web, "www.youtube.com", Category::Ad, "||www.youtube.com/x$replace=/\"adSlots\"/\"no_ads\"/", "l", "");
+        s.cut(&web, "news.example", Category::Ad, "adPlacements", "l", "");
+        assert_eq!(of(&s), Saved { bytes: 41_750, ms: 50 });
+        s.cut(&web, "www.youtube.com", Category::Ad, "ytInitialPlayerResponse.adPlacements", "l", "");
+        let all = Saved { bytes: 641_750, ms: 5_050 };
+        assert_eq!(of(&s), all);
+        // The same from memory and from disk, and after a restart.
+        s.flush().unwrap();
+        assert_eq!((of(&s), s.pulse(0, 0).unwrap().saved), (all, all));
+        s.db.lock().execute("UPDATE saved SET at = 3600", []).unwrap();
+        drop(s);
+        for _ in 0..2 {
+            let s = Stats::open(&dir).unwrap();
+            // Too old for a date, still in the sum.
+            assert_eq!((of(&s), s.saved(1, u64::MAX).unwrap()), (all, Saved::default()));
+        }
+        let s = Stats::open(&dir).unwrap();
+        s.clear().unwrap();
+        assert_eq!(of(&s), Saved::default());
+        assert!(s.saved_since() > 0);
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_names_go_while_dhaal_keeps_running() {
+        let dir = std::env::temp_dir().join(format!("dhaal-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Stats::open(&dir).unwrap();
+        s.keep_sites.store(true, Ordering::Relaxed);
+        let a = App { id: "b".into(), name: "B".into(), browser: true, path: "p".into() };
+        s.hit(&a, "ads.example", "image", Category::Ad, true, "r", "l", "news.example");
+        s.flush().unwrap();
+        s.tidy().unwrap();
+        assert_eq!(s.sites(0, u64::MAX).unwrap().len(), 1);
+        for _ in 0..2 { Stats::drop_old(&s.db.lock(), now() + (KEEP_DAYS + 2) * 86_400).unwrap(); }
+        assert!(s.sites(0, u64::MAX).unwrap().is_empty() && s.hosts(None, 0, u64::MAX).unwrap().is_empty());
+        assert_eq!((s.totals(0, u64::MAX).unwrap().blocked, s.life().unwrap().blocked), (0, 1));
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_hidden_site_is_counted_but_never_named() {
+        let dir = std::env::temp_dir().join(format!("dhaal-hidden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Stats::open(&dir).unwrap();
+        s.keep_sites.store(true, Ordering::Relaxed);
+        let a = App { id: "b".into(), name: "B".into(), browser: true, path: "p".into() };
+        let hit = |host: &str, site: &str| s.hit(&a, host, "image", Category::Ad, true, "||rule-of-it^", "l", site);
+        let on_disk = |name: &str| std::fs::read_dir(&dir).unwrap().any(|f| std::fs::read(f.unwrap().path()).unwrap().windows(name.len()).any(|w| w == name.as_bytes()));
+        // Caught before it was hidden.
+        hit("ads.early.example", "early.example");
+        hit("ads.example", "news.example");
+        s.flush().unwrap();
+        assert!(on_disk("early.example"));
+        *s.hidden.write() = Hidden { sites: ["early.example".into(), "secret.example".into()].into(), adult: true };
+        // Its own servers, and others that were reached from it.
+        hit("img.secret.example", "secret.example");
+        hit("adserver-of-it.example", "secret.example");
+        hit("cdn.some-porn.example", "");
+        s.flush().unwrap();
+        for name in ["secret.example", "adserver-of-it", "some-porn"] { assert!(!on_disk(name), "{name}"); }
+        let names = |s: &Stats| (s.hosts(None, 0, u64::MAX).unwrap().into_iter().map(|h| h.host).collect::<Vec<_>>(), s.sites(0, u64::MAX).unwrap().into_iter().map(|h| h.site).collect::<Vec<_>>());
+        assert_eq!(names(&s), (vec!["ads.example".to_string()], vec!["news.example".to_string()]));
+        // Counted like any other.
+        assert_eq!(s.totals(0, u64::MAX).unwrap().blocked, 5);
+        let live = s.live(0);
+        assert_eq!(live.iter().map(|e| e.hidden).collect::<Vec<_>>(), [true, false, true, true, true]);
+        assert!(live.iter().filter(|e| e.hidden).all(|e| e.host.is_empty() && e.site.is_empty() && e.rule.is_empty() && e.company.is_none()));
+        // Shown again: what was kept from before comes back, the rest was never written.
+        *s.hidden.write() = Hidden::default();
+        assert_eq!(names(&s).1.len(), 2);
+        // Reset: gone from the lists, the disk and the feed. The totals stay.
+        s.forget(|n| n.ends_with("early.example")).unwrap();
+        assert_eq!(names(&s), (vec!["ads.example".to_string()], vec!["news.example".to_string()]));
+        assert!(!on_disk("early.example") && s.live(0).iter().all(|e| !e.host.contains("early")));
+        assert_eq!(s.totals(0, u64::MAX).unwrap().blocked, 5);
+        assert!(on_disk("news.example"));
+        s.forget_sites().unwrap();
+        assert!(!on_disk("\0news"));
+        s.clear().unwrap();
+        assert!(!on_disk("ads.example") && !on_disk("news.example"));
         drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -1,6 +1,6 @@
 //! Everything the proxy and the window share.
 
-use crate::{ca::Ca, lists::{self, ListDef, LISTS}, net::Net, procs::{App, Procs}, scriptlets, sensitive, settings::{AppMode, Settings}, shield::Shield, stats::{now, Stats}};
+use crate::{ca::Ca, hidden::Hidden, lists::{self, ListDef, LISTS}, net::Net, procs::{App, Procs}, scriptlets, sensitive, settings::{write_safely, AppMode, Settings}, shield::Shield, stats::{now, Stats}};
 use adblock::resources::Resource;
 use anyhow::{bail, Context, Result};
 use parking_lot::{Mutex, RwLock};
@@ -14,7 +14,7 @@ pub struct ListState { pub rules: usize, pub updated: u64, pub updating: bool, p
 
 pub struct Core {
     pub dir: PathBuf,
-    pub ca: Ca,
+    ca: RwLock<Arc<Ca>>,
     pub stats: Stats,
     pub procs: Procs,
     pub net: Net,
@@ -25,14 +25,12 @@ pub struct Core {
     pub paused_until: AtomicU64,
     pub port: AtomicU16,
     pub lists: Mutex<ListState>,
-    shield: RwLock<Arc<Shield>>,
     /// Browsers that turned the local certificate down (Firefox family without the setting). Cleared on restart.
     pub untrusting: Mutex<HashMap<String, Arc<App>>>,
     /// Sites that turned the shield's own connection away (bot checks), and until when the browser
     /// connects to them by itself. In memory only: it names visited sites.
     direct: Mutex<HashMap<String, u64>>,
     strikes: Mutex<HashMap<String, u32>>,
-    proceed: Mutex<HashSet<String>>,
     /// Blocked requests the browser is about to send a second time by itself: when each first try failed.
     resent: Mutex<HashMap<u64, Vec<Instant>>>,
     key: RandomState,
@@ -43,7 +41,7 @@ impl Core {
     pub fn new(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir.join("lists"))?;
         let me = Self {
-            ca: Ca::load_or_create(dir)?,
+            ca: RwLock::new(Arc::new(Ca::load_or_create(dir)?)),
             stats: Stats::open(dir)?,
             updater: Default::default(),
             procs: Procs::default(),
@@ -53,28 +51,44 @@ impl Core {
             paused_until: AtomicU64::new(0),
             port: AtomicU16::new(0),
             lists: Default::default(),
-            shield: RwLock::new(Arc::new(Shield::empty())),
             untrusting: Default::default(),
             direct: Default::default(),
             strikes: Default::default(),
-            proceed: Default::default(),
             resent: Default::default(),
             key: RandomState::new(),
             updating: Default::default(),
             dir: dir.into(),
         };
-        me.stats.keep_sites.store(me.settings.read().sites_history, Relaxed);
+        me.tell_stats(&me.settings.read());
         Ok(me)
     }
 
-    pub fn shield(&self) -> Arc<Shield> { self.shield.read().clone() }
+    pub fn shield(&self) -> Arc<Shield> { self.net.guard.shield.read().clone() }
+    pub fn ca(&self) -> Arc<Ca> { self.ca.read().clone() }
+
+    /// Puts a certificate with today's limits in the place of an older one. Windows asks twice: for the new one, and to
+    /// take the old one away.
+    pub fn renew_ca(&self) -> Result<()> {
+        let new = Ca::renewed(&self.dir)?;
+        new.port.store(self.port.load(Relaxed), Relaxed);
+        *self.ca.write() = Arc::new(new);
+        // Without its key the old one is harmless, so a "no" here is no failure.
+        let _ = Ca::remove_old(&self.dir);
+        Ok(())
+    }
 
     pub fn change<T>(&self, f: impl FnOnce(&mut Settings) -> T) -> Result<T> {
         let mut s = self.settings.write();
         let out = f(&mut s);
-        self.stats.keep_sites.store(s.sites_history, Relaxed);
+        self.tell_stats(&s);
         s.save(&self.dir)?;
         Ok(out)
+    }
+
+    /// Which names may be written down.
+    fn tell_stats(&self, s: &Settings) {
+        self.stats.keep_sites.store(s.sites_history, Relaxed);
+        *self.stats.hidden.write() = Hidden { sites: s.hidden.clone(), adult: s.hide_adult };
     }
 
     pub fn active(&self) -> bool { self.settings.read().enabled && now() >= self.paused_until.load(Relaxed) }
@@ -90,10 +104,25 @@ impl Core {
 
     /// May this connection be opened and filtered inside?
     pub fn may_open(&self, app: &App, host: &str) -> bool {
-        if !self.trusted.load(Relaxed) || self.mode(app) != AppMode::Deep || sensitive::is_sensitive(host) { return false; }
-        if self.untrusting.lock().contains_key(&app.id) || self.is_direct(host) { return false; }
+        self.may_answer(app) && !self.is_private(host) && !self.is_direct(host) && !self.settings.read().refused.contains(&format!("{}|{host}", app.id))
+    }
+
+    /// Would this program take an answer that comes from Dhaal itself?
+    pub fn may_answer(&self, app: &App) -> bool {
+        self.trusted.load(Relaxed) && self.settings.read().https && self.mode(app) == AppMode::Deep && !self.untrusting.lock().contains_key(&app.id)
+    }
+
+    /// Banks, passwords, papers, and what the user added: never opened, never changed, never written down.
+    pub fn is_private(&self, host: &str) -> bool {
+        if host.is_empty() { return false; }
+        if sensitive::is_sensitive(host) || self.net.guard.is_bank(host) { return true; }
         let s = self.settings.read();
-        s.https && !Settings::covers(&s.sealed, host) && !s.refused.contains(&format!("{}|{host}", app.id))
+        Settings::covers(&s.sealed, host) || Settings::covers(&s.banks, host)
+    }
+
+    /// The server's certificate has just shown that it belongs to a bank. Remembered, so that the next visit is sealed from the start.
+    pub fn found_bank(&self, host: &str) {
+        if !self.settings.read().banks.contains(host) { let _ = self.change(|s| s.banks.insert(host.into())); }
     }
 
     /// A program did not accept our certificate for `host`: leave that connection sealed from now on,
@@ -123,11 +152,15 @@ impl Core {
     }
 
     pub fn is_direct(&self, host: &str) -> bool { self.direct.lock().get(host).is_some_and(|t| *t > now()) }
-    pub fn go_direct(&self, host: &str, secs: u64) { self.direct.lock().insert(host.into(), now() + secs); }
+    pub fn go_direct(&self, host: &str, secs: u64) {
+        let mut d = self.direct.lock();
+        if d.len() > 1000 { d.retain(|_, t| *t > now()); }
+        d.insert(host.into(), now() + secs);
+    }
 
     pub fn site_off(&self, site: &str) -> bool { Settings::covers(&self.settings.read().sites_off, site) }
-    pub fn proceed(&self, host: &str) { self.proceed.lock().insert(host.into()); }
-    pub fn may_proceed(&self, host: &str) -> bool { self.proceed.lock().contains(host) }
+    pub fn proceed(&self, host: &str) { self.net.guard.proceed.lock().insert(host.into()); }
+    pub fn may_proceed(&self, host: &str) -> bool { self.net.guard.proceed.lock().contains(host) }
 
     /// Names one request of one app, for the two below.
     pub fn request_key(&self, app: &App, method: &str, url: &str) -> u64 { self.key.hash_one((&app.id, method, url)) }
@@ -174,21 +207,20 @@ impl Core {
         st.rules = s.rules;
         st.updated = oldest;
         st.ready = true;
-        *self.shield.write() = Arc::new(s);
+        *self.net.guard.shield.write() = Arc::new(s);
     }
 
     fn stale(&self, l: &ListDef) -> bool {
-        fs::metadata(self.list_file(l)).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_none_or(|e| e > UPDATE_EVERY)
+        // After an update of Dhaal a list may come from somewhere else; then the old copy is not good any more.
+        fs::read_to_string(self.list_file(l).with_extension("url")).map_or(true, |u| u != l.url) || fs::metadata(self.list_file(l)).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_none_or(|e| e > UPDATE_EVERY)
     }
 
     async fn fetch_list(&self, l: &ListDef) -> Result<()> {
         let body = self.net.get(l.url).await.with_context(|| l.name.to_string())?;
         let text = String::from_utf8_lossy(&body);
-        if !lists::looks_valid(&text) { bail!("{}: not a filter list", l.name); }
-        let tmp = self.list_file(l).with_extension("tmp");
-        fs::write(&tmp, body.as_ref())?;
-        fs::rename(tmp, self.list_file(l))?;
-        Ok(())
+        if !lists::looks_valid(l.kind, &text) { bail!("{}: not a filter list", l.name); }
+        write_safely(&self.list_file(l), &body)?;
+        write_safely(&self.list_file(l).with_extension("url"), l.url.as_bytes())
     }
 
     /// Downloads lists that are missing or old, then rebuilds the shield.
@@ -208,9 +240,10 @@ impl Core {
         }
         if let Err(e) = self.update_scriptlets().await { errors.push(format!("scriptlets: {e:#}")); }
         let me = self.clone();
-        tokio::task::spawn_blocking(move || me.load_lists()).await?;
+        let built = tokio::task::spawn_blocking(move || me.load_lists()).await;
         let mut st = self.lists.lock();
         st.updating = false;
+        built?;
         st.error = (!errors.is_empty()).then(|| errors.join("; "));
         match &st.error { Some(e) if !st.ready => bail!(e.clone()), _ => Ok(()) }
     }
@@ -223,7 +256,7 @@ impl Core {
         #[derive(serde::Deserialize)] struct Release { tag_name: String }
         let tag = serde_json::from_slice::<Release>(&self.net.get("https://api.github.com/repos/gorhill/uBlock/releases/latest").await?)?.tag_name;
         if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) { bail!("odd version {tag:?}"); }
-        if file.exists() && fs::read_to_string(&stamp).is_ok_and(|t| t == tag) { fs::write(&stamp, &tag)?; return Ok(()); }
+        if file.exists() && fs::read_to_string(&stamp).is_ok_and(|t| t == tag) { write_safely(&stamp, tag.as_bytes())?; return Ok(()); }
         let base = format!("https://raw.githubusercontent.com/gorhill/uBlock/{tag}/src/js/");
         let import = regex::Regex::new(r"(?ms)^import (?:[^;]*? from )?'(\.\.?/[\w./-]+\.js)'").unwrap();
         let (mut todo, mut seen, mut files) = (vec!["resources/scriptlets.js".to_string()], HashSet::new(), vec![]);
@@ -253,8 +286,7 @@ impl Core {
         let names: HashSet<String> = found.iter().map(|r| r.name.clone()).collect();
         found.extend(brave.into_iter().filter(|r| !names.contains(&r.name)));
         for old in ["scriptlets.json", "scriptlets.version"] { let _ = fs::remove_file(self.dir.join(old)); }
-        fs::write(&file, serde_json::to_string(&found)?)?;
-        fs::write(&stamp, &tag)?;
-        Ok(())
+        write_safely(&file, serde_json::to_string(&found)?.as_bytes())?;
+        write_safely(&stamp, tag.as_bytes())
     }
 }

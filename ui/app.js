@@ -4,7 +4,8 @@ const $ = id => document.getElementById(id);
 const KINDS = ['tracker', 'ad', 'annoyance', 'malware'];
 const FIELD = { tracker: 'trackers', ad: 'ads', annoyance: 'annoyances', malware: 'malware' };
 
-let S = null, page = 'home', range = 'today', table = false, query = '', lastSeq = 0, feed = [], frozen = false, lastChart = '', theStage = null, later = false;
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+let S = null, page = 'home', range = 'today', table = false, query = '', lastSeq = 0, feed = [], frozen = false, lastChart = '', theStage = null, later = false, laterCert = false;
 
 // ---- words, numbers, elements
 const bn = () => !!S && S.lang === 'bn';
@@ -79,14 +80,62 @@ function take(events) {
 }
 const pull = async () => take(await call('live', { after: lastSeq }));
 
-/// The big number. An older answer that arrives late never puts it back.
+/// The three numbers on top. An older answer that arrives late never puts them back.
 let newest = -1, newestOf = '';
 function showTotal(o, of) {
   const box = $('total');
   if (!box || of !== range || newestOf === of && o.seq < newest) return;
+  roll(box, o.totals.blocked, newestOf === of);
   newest = o.seq; newestOf = of;
-  box.replaceChildren(h('b', {}, n(o.totals.blocked)), h('span', {}, t('blocked')), h('span.small', {}, o.totals.requests ? t('blocked_of', n(o.totals.requests), n(Math.round(o.totals.blocked / o.totals.requests * 100))) : ''),
-    h('span.small', {}, t('life', n(o.life.blocked), new Date(o.life.since * 1000).toLocaleDateString(loc(), { day: 'numeric', month: 'short', year: 'numeric' }))));
+  const life = t('life', n(o.life.blocked), dateOf(o.life.since));
+  box.parentElement.title = (o.totals.requests ? t('blocked_of', n(o.totals.requests), n(Math.round(o.totals.blocked / o.totals.requests * 100))) + ' · ' : '') + life;
+  showSaved(o);
+}
+
+/// Lets a number run up to its new value instead of jumping there.
+function roll(box, to, gently) {
+  const from = box.shown ?? to, set = v => { box.shown = v; const s = n(v); if (box.textContent !== s) box.textContent = s; };
+  cancelAnimationFrame(box.run);
+  if (!gently || to <= from || document.hidden || calm.matches) return set(to);
+  let start = 0;
+  const step = now => {
+    start ||= now;
+    const f = Math.min(1, (now - start) / 420);
+    set(Math.round(from + (to - from) * (1 - (1 - f) ** 3)));
+    if (f < 1) box.run = requestAnimationFrame(step);
+  };
+  box.run = requestAnimationFrame(step);
+}
+
+/// Sizes and times are estimates, so they are given in round numbers.
+const round = x => (x < 10 ? Math.round(x * 10) / 10 : Math.round(x)).toLocaleString(loc());
+const size = b => b < 1e6 ? t('u_kb', round(b / 1e3)) : b < 1e9 ? t('u_mb', round(b / 1e6)) : t('u_gb', round(b / 1e9));
+function lasted(ms) {
+  const s = Math.round(ms / 1000), m = Math.round(s / 60);
+  return s < 60 ? t('u_s', n(s)) : m < 60 ? t('u_m', n(m)) : m % 60 ? t('u_hm', n(Math.floor(m / 60)), n(m % 60)) : t('u_h', n(m / 60));
+}
+const dateOf = sec => new Date(sec * 1000).toLocaleDateString(loc(), { day: 'numeric', month: 'short', year: 'numeric' });
+/// The same two as a number and a unit of its own, for the big ones.
+const tenth = x => (x < 100 ? Math.round(x * 10) / 10 : Math.round(x));
+const bigSize = b => b < 1e6 ? [tenth(b / 1e3), 'KB'] : b < 1e9 ? [tenth(b / 1e6), 'MB'] : [tenth(b / 1e9), 'GB'];
+function bigTime(ms) {
+  const s = Math.round(ms / 1000), m = Math.round(s / 60), [v, k] = s < 60 ? [s, 'second'] : m < 60 ? [m, 'minute'] : [tenth(m / 60), 'hour'];
+  return [v, t(k + (v === 1 ? '' : 's'))];
+}
+let savedSince = 0;
+function showSaved(o) {
+  if (o.saved_since) savedSince = o.saved_since;
+  const note = t('saved_life', dateOf(savedSince), size(o.saved_all.bytes), lasted(o.saved_all.ms)) + '\n' + t('saved_note');
+  for (const [id, [v, unit]] of [['data', bigSize(o.saved.bytes)], ['time', bigTime(o.saved.ms)]]) {
+    const box = $(id);
+    if (!box) continue;
+    keep(box, v + unit + S.lang, () => [n(v), h('small', {}, unit)]);
+    box.parentElement.title = note;
+  }
+}
+function statsCard() {
+  const part = (id, label) => h('div', {}, h('b', { id }), h('span', {}, t(label)));
+  return h('section.card.stats', { 'aria-label': t('stats') }, h('div.head', {}, h('h2', {}, t('stats')), h('span.small.dim', {}, t('stats_note'))), h('div.trio', {}, part('total', 'stats_blocked'), part('data', 'stats_data'), part('time', 'stats_time')));
 }
 
 /// Something was blocked this moment: the number follows at once, lists and charts within a second.
@@ -150,10 +199,17 @@ function go(p) { page = p; query = ''; lastChart = ''; menu(); const m = $('main
 /// Lines on top of every page: things that wait for the user.
 function alerts() {
   const power = S.onboarded && !(S.https && S.trusted) && !later, u = S.update.ready ? S.update.version : null;
-  keep($('alerts'), JSON.stringify([power, u, S.lang]), () => [
+  keep($('alerts'), JSON.stringify([power, u, S.renew, S.lang]), () => [
     power && h('section.glass.alert.power', { role: 'status' }, h('div', {}, h('h2', {}, t('power')), h('p', {}, t('power_sub'))), h('button.btn', { onclick: () => { later = true; alerts(); } }, t('later')), h('button.btn.main', { onclick: permit }, t('ok'))),
+    S.renew && !laterCert && h('section.glass.alert', { role: 'status' }, h('div', {}, h('h2', {}, t('renew')), h('p', {}, t('renew_sub'))), h('button.btn', { onclick: () => { laterCert = true; $('alerts').dataset.key = ''; alerts(); } }, t('later')), h('button.btn.main', { onclick: renew }, t('renew_go'))),
     u && h('section.glass.alert', { role: 'status' }, h('div', {}, h('h2', {}, t('up_ready', u)), h('p', {}, t('up_ready_sub'))), h('button.btn.main', { onclick: installUpdate }, t('up_install'))),
   ].filter(Boolean));
+}
+async function renew(e) {
+  e.target.disabled = true;
+  try { await call('renew'); toast(t('renewed')); } catch (x) { toast(x === 'declined' ? t('cert_no') : t('failed', x)); }
+  e.target.disabled = false;
+  await refresh(); alerts();
 }
 async function installUpdate() { try { await call('install_update'); toast(t('up_going')); } catch (e) { toast(t('failed', e)); } }
 
@@ -179,8 +235,7 @@ function hero() {
   const box = h('button.stage', { role: 'switch', 'aria-checked': String(on), 'aria-label': t('brand'), title: t(on ? 'turn_off' : 'turn_on'), onclick: () => paused() ? set('pause', 0) : set('enabled', !S.enabled) });
   theStage = stage(box, up());
   return h('section.card.hero', {}, box,
-    h('div', {}, h('div.state' + (good ? '.good' : '.warn'), {}, h('i'), t(good ? 's_on' : on ? 's_part' : 's_off')), h('h1', {}, t(key)), h('p', {}, sub), h('div.row', {}, acts.map(([c, k, f]) => h('button.btn' + (c && '.' + c), { onclick: f }, t(k))))),
-    h('div.total', { id: 'total' }));
+    h('div', {}, h('div.state' + (good ? '.good' : '.warn'), {}, h('i'), t(good ? 's_on' : on ? 's_part' : 's_off')), h('h1', {}, t(key)), h('p', {}, sub), h('div.row', {}, acts.map(([c, k, f]) => h('button.btn' + (c && '.' + c), { onclick: f }, t(k))))));
 }
 
 const seg = (items, now, pick) => h('div.seg', { role: 'group' }, items.map(([k, label]) => h('button', { 'aria-pressed': String(k === now), onclick: () => pick(k) }, label)));
@@ -282,7 +337,7 @@ async function home(fresh) {
     const shield = $('hero') || h('div', { id: 'hero' });
     $('main').replaceChildren(h('div.page', {},
       h('div.top', {}, h('h1', {}, t('home')), ranges()),
-      h('div', { id: 'notes', hidden: true }), shield,
+      h('div', { id: 'notes', hidden: true }), statsCard(), shield,
       h('div.two', {},
         h('section.card', {}, h('div.head', {}, h('h2', {}, t('over_time')), h('button.link', { onclick: () => { table = !table; lastChart = ''; draw(true); } }, t(table ? 'as_chart' : 'as_table'))), h('div', { id: 'history' })),
         h('section.card', {}, h('div.head', {}, h('h2', {}, t('companies'))), h('div.items', { id: 'companies' }))),
@@ -334,7 +389,7 @@ async function websites(fresh) {
   if (fresh || !$('rows')) {
     const find = h('input', { type: 'search', placeholder: t('find_site'), 'aria-label': t('find_site'), value: query, oninput: e => { query = e.target.value.toLowerCase(); draw(); } });
     $('main').replaceChildren(h('div.page', {}, h('div.top', {}, h('div', {}, h('h1', {}, t('websites')), h('p.dim', {}, t('websites_sub'))), h('div.row', {}, find, ranges())),
-      h('section.card', {}, S.sites_history ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, t('website')), ['tracker', 'ad', 'others', 'blocked', 'shield'].map(k => h('th.num', {}, t(k))))), h('tbody', { id: 'rows' }))
+      h('section.card', {}, S.sites_history ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, t('website')), ['tracker', 'ad', 'others', 'blocked', 'shield'].map(k => h('th.num', {}, t(k))), h('th'))), h('tbody', { id: 'rows' }))
         : h('div.empty', { id: 'rows' }, h('p', {}, t('sites_hist_off')), h('br'), h('button.btn', { onclick: () => go('settings') }, t('settings'))))));
   }
   if (!S.sites_history) return;
@@ -343,8 +398,16 @@ async function websites(fresh) {
   const list = o.sites.filter(a => a.site.includes(query));
   keep($('rows'), JSON.stringify([list, S.sites_off, S.lang]), () => list.length ? list.map(a => h('tr', {},
     h('td', {}, h('div.who', {}, icon(null, a.site), h('span.pick', {}, a.site))), h('td.num', {}, n(a.trackers)), h('td.num', {}, n(a.ads)), h('td.num', {}, n(a.annoyances + a.malware)), h('td.num', {}, h('b', {}, n(a.blocked))),
-    h('td.num', {}, sw(!S.sites_off.includes(a.site), t('shield') + ' ' + a.site, v => set('site', [a.site, !v])))))
-    : [h('tr', {}, h('td.empty', { colSpan: 6 }, t(query ? 'no_match' : 'none_yet')))]);
+    h('td.num', {}, sw(!S.sites_off.includes(a.site), t('shield') + ' ' + a.site, v => set('site', [a.site, !v]))),
+    h('td.num.acts', {}, h('button.link', { 'aria-label': `${t('hide')} ${a.site}`, onclick: () => hideSite(a.site) }, t('hide')), h('button.link', { 'aria-label': `${t('reset')} ${a.site}`, onclick: () => resetSite(a.site) }, t('reset')))))
+    : [h('tr', {}, h('td.empty', { colSpan: 7 }, t(query ? 'no_match' : 'none_yet')))]);
+}
+
+async function hideSite(s) { if (await set('hide', [s, true])) { feed = []; lastSeq = 0; toast(t('hidden_done', s)); draw(true); } }
+async function resetSite(s) {
+  if (!await ask(t('reset_q', s), t('reset_sub'), t('reset'))) return;
+  try { await call('forget', { site: s }); toast(t('reset_done', s)); } catch (e) { toast(t('failed', e)); }
+  draw(true);
 }
 
 // ---- history
@@ -378,6 +441,7 @@ async function openDays(since, until, name) {
   d.replaceChildren(...[
     h('div.top', {}, h('h1', {}, name), h('button.x', { 'aria-label': t('close'), onclick: () => d.close() }, '×')),
     h('div.stats3', {}, [['tracker', o.totals.trackers], ['ad', o.totals.ads], ['blocked', o.totals.blocked]].map(([k, v]) => h('div', {}, h('b', {}, n(v)), h('span.dim.small', {}, t(k))))),
+    o.saved.bytes ? h('p.dim.gap', {}, t('saved_day', size(o.saved.bytes), lasted(o.saved.ms))) : null,
     part(t('apps'), apps.map(a => appItem(a, caught(apps[0])))), part(t('websites'), o.sites.slice(0, 60).map(a => siteItem(a, caught(o.sites[0])))),
     part(t('companies'), co.slice(0, 12).map(c => companyItem(c, co[0][1]))), o.hosts.length ? h('section', {}, h('h2', {}, t('servers')), servers(o.hosts)) : h('p.empty', {}, t('none_yet'))].filter(Boolean));
   if (!d.open) d.showModal();
@@ -401,7 +465,7 @@ async function openApp(a) {
 
 // ---- live
 function eventRow(e) {
-  return h('tr', { title: e.rule ? `${e.rule}  (${e.list})` : null }, h('td.dim.when', {}, clock(e.time)), h('td', {}, h('div.who', {}, icon(e.path, e.app_name), h('span', {}, e.app_name))), h('td.cut.host', { title: e.host }, e.host), h('td.dim', {}, e.company || ''),
+  return h('tr', { title: e.rule ? `${e.rule}  (${e.list})` : null }, h('td.dim.when', {}, clock(e.time)), h('td', {}, h('div.who', {}, icon(e.path, e.app_name), h('span', {}, e.app_name))), e.hidden ? h('td.cut.dim', {}, t('hidden_site')) : h('td.cut.host', { title: e.host }, e.host), h('td.dim', {}, e.company || ''),
     h('td', {}, h('span.kind', {}, h('i.dot.' + e.category), t(e.category))), h('td', {}, h(e.blocked ? 'span.yes' : 'span.no', {}, e.blocked ? '✓ ' + t('stopped') : t('let_go'))));
 }
 async function live(fresh) {
@@ -419,11 +483,11 @@ async function live(fresh) {
 const opt = (title, sub, ctl) => h('div.opt', {}, h('div', {}, h('div.t', {}, title), sub ? h('p', {}, sub) : null), ctl);
 const sw = (on, label, f, disabled) => h('input.sw', { type: 'checkbox', role: 'switch', checked: on, disabled: !!disabled, 'aria-label': label, onchange: e => f(e.target.checked) });
 
-function sites(title, sub, list, key) {
+function sites(title, sub, list, key, ...more) {
   const box = h('input', { type: 'text', placeholder: t('site_hint'), 'aria-label': title, spellcheck: 'false' });
   const add = async e => { e.preventDefault(); if (box.value.trim() && await set(key, [box.value, true])) draw(true); };
   return h('section.card', {}, h('h2', {}, title), h('p.dim', {}, sub), h('form.row', { onsubmit: add }, box, h('button.btn', {}, t('add'))),
-    list.length ? h('div.chips', {}, list.map(x => h('span.chip', {}, x, h('button', { 'aria-label': `${t('remove')} ${x}`, onclick: () => set(key, [x, false]).then(() => draw(true)) }, '×')))) : null);
+    list.length ? h('div.chips', {}, list.map(x => h('span.chip', {}, x, h('button', { 'aria-label': `${t('remove')} ${x}`, onclick: () => set(key, [x, false]).then(() => draw(true)) }, '×')))) : null, ...more);
 }
 
 async function update() { S.lists.updating = true; menu(); draw(true); try { await call('update'); } catch (e) { toast(t('failed', e)); } await refresh(); menu(); draw(true); }
@@ -456,6 +520,9 @@ function settings(fresh) {
       opt(t('autostart'), t('autostart_sub'), sw(S.autostart, t('autostart'), v => set('autostart', v))),
       opt(t('auto_up'), t('auto_up_sub'), sw(S.auto_update, t('auto_up'), v => set('auto_update', v)))),
     sites(t('sealed'), t('sealed_sub'), S.sealed, 'seal'),
+    sites(t('hidden'), t('hidden_sub'), S.hidden, 'hide', h('div.after', {},
+      opt(t('hide_adult'), t('hide_adult_sub'), sw(S.hide_adult, t('hide_adult'), v => set('hide_adult', v))),
+      opt(t('hidden_wipe'), t('hidden_wipe_sub'), h('button.btn.bad', { onclick: async () => { if (!await ask(t('hidden_wipe_q'), t('wipe_q_sub'), t('erase'))) return; try { await call('forget', { site: null }); toast(t('hidden_wiped')); } catch (e) { toast(t('failed', e)); } } }, t('erase'))))),
     h('section.card', {}, opt(t('sites_hist'), t('sites_hist_sub'), sw(S.sites_history, t('sites_hist'), async v => { if (!v && !await ask(t('sites_hist_q'), t('sites_hist_q_sub'), t('turn_off'))) return draw(true); await set('sites_history', v); })),
       opt(t('wipe'), t('wipe_sub'), h('button.btn.bad', { onclick: async () => { if (!await ask(t('wipe_q'), t('wipe_q_sub'), t('wipe'))) return; await call('clear_history'); feed = []; toast(t('wiped')); } }, t('wipe'))),
       opt(t('limits'), t('limits_sub'), h('span')))));
@@ -473,7 +540,8 @@ function about(fresh) {
     h('section.card', {}, opt(t('up'), status, u.ready ? h('button.btn.main', { onclick: installUpdate }, t('up_install')) : h('button.btn', { disabled: u.checking, onclick: async () => { S.update.checking = true; about(true); try { await call('check_update'); } catch (e) { console.warn(e); } await refresh(); if (page === 'about') about(true); alerts(); } }, t('up_check'))),
       u.version && u.notes ? h('p.notes.dim.pick', {}, u.notes) : null),
     h('section.card.prose', {}, h('h2', {}, t('story')), h('p', {}, t('story_1')), h('p', {}, t('story_2'))),
-    h('section.card', {}, h('h2', {}, t('safe')), h('ul.facts', {}, ['safe_a', 'safe_b', 'safe_c', 'safe_d', 'safe_e'].map(k => h('li', {}, t(k))))),
+    h('section.card.prose.belief', {}, h('h2', {}, t('belief')), h('p', {}, t('belief_1')), h('p', {}, t('belief_2')), h('p.by', {}, t('belief_by'))),
+    h('section.card', {}, h('h2', {}, t('safe')), h('ul.facts', {}, ['safe_a', 'safe_b', 'safe_f', 'safe_d', 'safe_e'].map(k => h('li', {}, t(k))))),
     h('section.card.prose', {}, h('h2', {}, t('made')), h('p', {}, t('made_sub')), h('p', {}, t('licence'))),
     h('section.card', {}, opt(t('contact'), t('contact_sub'), h('div.row', {}, h('span.pick', {}, 'mr.sabit.hosen.sami@proton.me'), h('button.btn.main', { onclick: () => call('open', { what: 'mail' }) }, t('mail')))))));
 }
@@ -492,7 +560,7 @@ function ask(title, body, yes) {
 /// The one permission that needs the user: what it is for, what it means, and a clear yes or no.
 function permit() {
   const d = $('permit'), yes = h('button.btn.main', { onclick: async () => { yes.disabled = true; const ok = await addCertificate(); yes.disabled = false; alerts(); draw(true); if (ok) d.close(); } }, t('allow'));
-  d.replaceChildren(h('div.art', {}, mark(true)), h('h1', {}, t('pm')), h('p', {}, t('pm_sub')), h('ul.facts', {}, ['pm_a', 'pm_b', 'pm_c', 'pm_d'].map(k => h('li', {}, t(k)))), h('div.row', {}, yes, h('button.btn', { onclick: () => d.close() }, t('later'))));
+  d.replaceChildren(h('div.art', {}, mark(true)), h('h1', {}, t('pm')), h('p', {}, t('pm_sub')), h('ul.facts', {}, ['pm_a', 'pm_b', 'pm_d'].map(k => h('li', {}, t(k)))), h('div.row', {}, yes, h('button.btn', { onclick: () => d.close() }, t('later'))));
   if (!d.open) d.showModal();
   yes.focus();
 }

@@ -21,7 +21,7 @@ async fn main() -> anyhow::Result<()> {
     println!("ready: {} rules in {:?}, rewrite rules {:?}, note {:?}", s.rules, t.elapsed(), s.rewriter.counts(), core.lists.lock().error);
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let r = serde_json::json!({ "totals": core.stats.totals(0, u64::MAX)?, "apps": core.stats.apps(0, u64::MAX)?, "hosts": core.stats.hosts(None, 0, u64::MAX)?, "live": core.stats.live(0), "refused": core.settings.read().refused, "untrusting": core.untrusting.lock().keys().collect::<Vec<_>>() });
+        let r = serde_json::json!({ "saved": core.stats.saved(0, u64::MAX).unwrap_or_default(), "totals": core.stats.totals(0, u64::MAX)?, "apps": core.stats.apps(0, u64::MAX)?, "hosts": core.stats.hosts(None, 0, u64::MAX)?, "live": core.stats.live(0), "refused": core.settings.read().refused, "banks": core.settings.read().banks, "untrusting": core.untrusting.lock().keys().collect::<Vec<_>>() });
         std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(&r)?)?;
     }
 }

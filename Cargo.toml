@@ -1,6 +1,7 @@
 [package]
 name = "dhaal"
-version = "0.2.0"
+# year.month.day+edition, shown as 26.12.24.4. Cargo allows only three numbers before the plus.
+version = "26.12.24+4"
 edition = "2021"
 description = "Dhaal - system-wide ad and tracker shield for Windows"
 
@@ -38,11 +39,13 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "aws-lc-rs", "rustls-platform-verifier", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "server", "server-auto", "tokio", "http1", "http2"] }
+idna = "1"
 addr = "0.15"
 lru = "0.19.2"
 parking_lot = "0.12"
 png = "0.18"
 rand = "0.9"
+socket2 = "0.6"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 regex = "1"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
@@ -53,10 +56,13 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macro
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 tauri = { version = "2", features = ["tray-icon", "custom-protocol", "image-png"], optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
+rustls-platform-verifier = "0.7"
+tower-service = "0.3"
 url = "2"
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinInet", "Win32_Networking_WinSock", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinInet", "Win32_Networking_WinSock", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+x509-parser = "0.18"
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true }

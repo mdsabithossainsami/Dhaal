@@ -1,5 +1,43 @@
 # What changed
 
+Version numbers now tell the date: `26.12.24.4` is the 4th edition, of 24 December 2026.
+
+## 26.12.24.4
+
+**Safer**
+
+- **Banks are left alone, much more surely.** The list grew to more than 300 names. Dhaal also recognises a bank by the owner in its certificate and hangs up before it asks for anything. Plain `http://` pages of a bank, and what a bank's page loads from elsewhere, are no longer touched either
+- **A stronger certificate**: valid for websites only, and not valid for bKash, Nagad, government sites and the banks on the built-in list, so it cannot be misused there. If you already use Dhaal, it offers to replace the old one
+- **More protection against viruses**: more than twice as many dangerous servers are known, criminal networks are blocked by their address, and Windows' script tools (a favourite of malware) stay offline
+- **New warnings**: addresses that pretend to be another site (`bkash.com.win-prize.xyz`), downloads with a deceiving name (`bill.pdf.exe`), and programs sent as a picture
+- **Programs from a server without a name** (`http://203.0.113.7/update.exe`), a favourite of malware, are stopped. In a browser you can still say yes
+- A web page can no longer reach your router, this PC or anything else at home through a name of its own, and cannot find out that Dhaal is here
+- An app that asks for a server by its number only, to get past the lists, is checked by the name it shows a moment later
+- Windows loads no foreign files into Dhaal from the network, the current folder or a sandboxed program, and an update cannot be swapped between the check and the start
+- Only uBlock's and Brave's own lists may rewrite pages
+
+**New**
+
+- **Stats on top of the overview**: how many trackers and ads were blocked, how much bandwidth and how much time that saved. The last two are estimates and say so, because a blocked ad never arrives and cannot be weighed
+- **A smoother shield**: the flower and the trackers now move with every picture your screen can show
+- **Hide a website**: its name no longer shows up in any list or in the live feed, and is no longer written down. Ads are still blocked there and counted in the totals
+- **Adult websites are hidden from the start**, together with their ad servers. A switch in Settings shows them again
+- **Reset a website**: erase what was saved about one site and start it from zero
+- **More filters**: ads in mobile-style apps, pop-up ads and fake shops
+- **Move Dhaal**: run the setup again and choose another folder. The old copy is removed and your settings stay
+- **About** says why Dhaal exists: we pay for content, not for ads
+
+**Fixed**
+
+- A dangerous site that was also on an ad list could still be opened
+- "Open it anyway" opened the page, but its pictures and scripts stayed blocked
+- A power cut at the wrong moment could reset the settings
+- A damaged history or certificate file kept Dhaal from starting. Now it starts afresh and tells you if something is wrong
+- After months without a restart, history older than 90 days was still there
+- A download of an update that went bad was tried again every minute
+- When a filter list moved to a new address, its old copy stayed in use for hours
+- Names that were deleted could stay readable inside the history file on disk
+
 ## 0.2.0
 
 The first public version.

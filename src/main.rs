@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::{path::PathBuf, sync::{atomic::Ordering::Relaxed, Arc}, time::Duration};
 use tauri::{image::Image, menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}, AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = env!("DHAAL_VERSION");
 const MAIL: &str = "mr.sabit.hosen.sami@proton.me";
 
 struct Shell { core: Arc<Core>, sandbox: bool, error: Mutex<Option<String>> }
@@ -38,7 +38,7 @@ impl Shell {
     }
 
     fn check_certificate(&self) -> bool {
-        let t = self.sandbox || self.core.ca.is_trusted();
+        let t = self.sandbox || self.core.ca().is_trusted();
         self.core.trusted.store(t, Relaxed);
         t
     }
@@ -66,7 +66,7 @@ fn state(s: State<Shell>) -> Value {
         // Something else (a VPN, another blocker) may have replaced the setting; then the shield sees nothing.
         "connected": s.sandbox || system::is_on(c.port.load(Relaxed)),
         "sources": LISTS.iter().map(|l| json!({ "id": l.id, "name": l.name, "category": l.category, "on": set.list_on(l), "core": l.core })).collect::<Vec<_>>(),
-        "version": VERSION, "theme": set.theme, "auto_update": set.auto_update, "sites_history": set.sites_history, "update": *c.updater.state.lock(), "page": updater::PAGE,
+        "version": VERSION, "theme": set.theme, "auto_update": set.auto_update, "sites_history": set.sites_history, "hidden": set.hidden, "hide_adult": set.hide_adult, "renew": trusted && set.https && !s.core.ca().limited, "update": *c.updater.state.lock(), "page": updater::PAGE,
     })
 }
 
@@ -76,7 +76,7 @@ async fn overview(s: State<'_, Shell>, since: u64, until: Option<u64>, step: u64
     let seq = st.newest();
     Ok(json!({ "seq": seq,
         "totals": st.totals(since, until).map_err(text)?, "series": st.series(since, until, step.max(3600)).map_err(text)?, "apps": st.apps(since, until).map_err(text)?,
-        "hosts": st.hosts(None, since, until).map_err(text)?, "sites": st.sites(since, until).map_err(text)?, "life": st.life().map_err(text)?,
+        "hosts": st.hosts(None, since, until).map_err(text)?, "sites": st.sites(since, until).map_err(text)?, "life": st.life().map_err(text)?, "saved": st.saved(since, until).map_err(text)?, "saved_all": st.saved(0, u64::MAX).map_err(text)?, "saved_since": st.saved_since(),
     }))
 }
 
@@ -114,6 +114,9 @@ enum Change {
     AutoUpdate(bool),
     SitesHistory(bool),
     Onboarded(bool),
+    /// Never name this site, in the lists or on disk.
+    Hide(String, bool),
+    HideAdult(bool),
     /// Minutes; 0 ends the pause.
     Pause(u64),
     App(String, Option<AppMode>),
@@ -151,6 +154,9 @@ fn change(app: AppHandle, s: State<Shell>, change: Change) -> Out {
         Change::AutoUpdate(v) => save(&mut |x| x.auto_update = v)?,
         // Switching it off also forgets the names kept so far.
         Change::SitesHistory(v) => { save(&mut |x| x.sites_history = v)?; if !v { c.stats.forget_sites().map_err(text)?; } }
+        // The lists name websites by their short name, so that is what gets hidden.
+        Change::Hide(h, on) => { let h = site_name(&h)?; let h = if on { stats::website(&h).to_string() } else { h }; save(&mut |x| put(&mut x.hidden, h.clone(), on))? }
+        Change::HideAdult(v) => save(&mut |x| x.hide_adult = v)?,
         Change::Pause(min) => c.paused_until.store(if min == 0 { 0 } else { stats::now() + min.min(24 * 60) * 60 }, Relaxed),
         Change::App(id, mode) => save(&mut |x| match mode { Some(m) => { x.apps.insert(id.clone(), m); } None => { x.apps.remove(&id); } })?,
         Change::Site(h, off) => { let h = site_name(&h)?; save(&mut |x| put(&mut x.sites_off, h.clone(), off))? }
@@ -168,11 +174,21 @@ fn change(app: AppHandle, s: State<Shell>, change: Change) -> Out {
 async fn trust(s: State<'_, Shell>) -> Out {
     if !s.sandbox {
         let c = s.core.clone();
-        tauri::async_runtime::spawn_blocking(move || c.ca.install()).await.map_err(text)?.map_err(|e| if e.to_string().contains("0x800704C7") { "declined".into() } else { text(e) })?;
+        tauri::async_runtime::spawn_blocking(move || c.ca().install()).await.map_err(text)?.map_err(|e| if e.to_string().contains("0x800704C7") { "declined".into() } else { text(e) })?;
     }
     if !s.check_certificate() { return Err("declined".into()); }
     s.core.untrusting.lock().clear();
     s.core.change(|x| x.https = true).map_err(text)
+}
+
+/// Swaps a certificate from an older version for one that is not valid for banks.
+#[tauri::command]
+async fn renew(s: State<'_, Shell>) -> Out {
+    if s.sandbox { return Err("sandbox".into()); }
+    let c = s.core.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || c.renew_ca()).await.map_err(text)?.map_err(|e| if e.to_string().contains("0x800704C7") { "declined".into() } else { text(e) });
+    s.check_certificate();
+    r
 }
 
 #[tauri::command]
@@ -181,7 +197,7 @@ async fn untrust(s: State<'_, Shell>) -> Out {
     s.core.change(|x| x.https = false).map_err(text)?;
     if !s.sandbox {
         let c = s.core.clone();
-        tauri::async_runtime::spawn_blocking(move || c.ca.uninstall()).await.map_err(text)?.or_else(|e| if e.to_string().contains("0x800704C7") { Ok(()) } else { Err(text(e)) })?;
+        tauri::async_runtime::spawn_blocking(move || { let r = c.ca().uninstall(); let _ = dhaal::ca::Ca::remove_old(&c.dir); r }).await.map_err(text)?.or_else(|e| if e.to_string().contains("0x800704C7") { Ok(()) } else { Err(text(e)) })?;
         if s.check_certificate() { return Err("still-there".into()); }
     }
     Ok(())
@@ -192,6 +208,16 @@ async fn update(s: State<'_, Shell>) -> Out { let c = s.core.clone(); c.update_l
 
 #[tauri::command]
 async fn clear_history(s: State<'_, Shell>) -> Out { s.core.stats.clear().map_err(text) }
+
+/// Forgets everything kept about one website; without a name, about all hidden ones.
+#[tauri::command]
+async fn forget(s: State<'_, Shell>, site: Option<String>) -> Out {
+    let st = &s.core.stats;
+    match site {
+        Some(n) => { let one = std::collections::BTreeSet::from([site_name(&n)?]); st.forget(|h| dhaal::settings::Settings::covers(&one, h)) }
+        None => { let set = s.core.settings.read(); let h = dhaal::hidden::Hidden { sites: set.hidden.clone(), adult: set.hide_adult }; drop(set); st.forget(|n| h.covers(n)) }
+    }.map_err(text)
+}
 
 #[tauri::command]
 fn reconnect(s: State<Shell>) -> Out { s.apply() }
@@ -240,7 +266,9 @@ fn show(app: &AppHandle) {
     std::thread::spawn(move || {
         let store = app.state::<Shell>().core.dir.join("window");
         let w = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into())).data_directory(store)
-            .title("Dhaal").inner_size(1200.0, 820.0).min_inner_size(940.0, 620.0).background_color(tauri::window::Color(7, 17, 14, 255)).center().build();
+            .title("Dhaal").inner_size(1200.0, 820.0).min_inner_size(940.0, 620.0).background_color(tauri::window::Color(7, 17, 14, 255)).center()
+            // The window shows Dhaal's own pages and nothing else.
+            .on_navigation(|u| matches!(u.host_str(), Some("tauri.localhost")) || u.scheme() == "tauri").build();
         if let Ok(w) = w { let _ = w.set_focus(); }
     });
 }
@@ -306,10 +334,11 @@ fn background(app: AppHandle, core: Arc<Core>) {
         }
     });
     tauri::async_runtime::spawn(async move {
-        let mut was = None;
+        let (mut was, mut tidied) = (None, stats::now());
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let _ = core.stats.flush();
+            if stats::now() > tidied + 86_400 { tidied = stats::now(); let _ = core.stats.tidy(); }
             let is = core.active();
             // A pause that ran out changes the icon too.
             if was.replace(is).is_some_and(|w| w != is) { paint_tray(&app); }
@@ -318,6 +347,7 @@ fn background(app: AppHandle, core: Arc<Core>) {
 }
 
 fn main() {
+    system::harden();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     if let Some(pid) = after("--watchdog").and_then(|p| p.parse().ok()) { return system::watchdog(&data_dir(), pid); }
@@ -331,15 +361,18 @@ fn main() {
         let dir = after("--sandbox").map_or_else(data_dir, PathBuf::from);
         let set = dhaal::settings::Settings::load(&dir);
         // Someone who already set the app up and left HTTPS filtering off keeps it that way.
-        let code = if set.onboarded && !set.https { 2 } else { match dhaal::ca::Ca::load_or_create(&dir) { Ok(ca) if ca.is_trusted() => 2, Ok(_) => 0, Err(_) => 1 } };
+        let code = if set.onboarded && !set.https { 2 } else { match dhaal::ca::Ca::load_limited(&dir) { Ok(ca) if ca.is_trusted() => 2, Ok(_) => 0, Err(_) => 1 } };
         std::process::exit(code);
     }
+    // For the installer, once the new certificate is in: the one before it goes. Windows asks.
+    if args.iter().any(|a| a == "--tidy") { std::process::exit(dhaal::ca::Ca::remove_old(&data_dir()).is_err() as i32); }
     if args.iter().any(|a| a == "--cleanup") {
         let dir = data_dir();
         let _ = system::turn_off(&dir);
         let _ = system::set_autostart(false);
         // Without its data folder there is no certificate of ours either; do not make a new one.
         if dir.join("ca.cer").exists() { if let Ok(ca) = dhaal::ca::Ca::load_or_create(&dir) { let _ = ca.uninstall(); } }
+        let _ = dhaal::ca::Ca::remove_old(&dir);
         return;
     }
     let sandbox = after("--sandbox");
@@ -347,11 +380,12 @@ fn main() {
     let quit_only = args.iter().any(|a| a == "--quit");
     let dir = sandbox.clone().map_or_else(data_dir, PathBuf::from);
 
+    let sandboxed = sandbox.is_some();
     let mut b = tauri::Builder::default();
     // A second start only brings the first one's window up.
     if sandbox.is_none() { b = b.plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { app.exit(0) } else { show(app) })); }
     let app = b
-        .invoke_handler(tauri::generate_handler![state, overview, pulse, app_detail, live, icon, change, trust, untrust, update, clear_history, reconnect, open, check_update, install_update, caption, quit])
+        .invoke_handler(tauri::generate_handler![state, overview, pulse, app_detail, live, icon, change, trust, renew, untrust, update, clear_history, forget, reconnect, open, check_update, install_update, caption, quit])
         .setup(move |app| {
             // No other copy was running, so there is nothing to stop.
             if quit_only { std::process::exit(0); }
@@ -368,6 +402,8 @@ fn main() {
                 let _ = std::process::Command::new(std::env::current_exe()?).args(["--watchdog", &std::process::id().to_string()]).creation_flags(0x0800_0000).spawn();
             }
             let _ = shell.apply();
+            // Dhaal may have been installed into another folder since; Windows has to start it from there.
+            if !shell.sandbox && core.settings.read().autostart { let _ = system::set_autostart(true); }
             app.manage(shell);
             let h = app.handle();
             let (on, tip) = tray_look(&core);
@@ -390,7 +426,13 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!());
-    let app = match app { Ok(a) => a, Err(e) => { let _ = std::fs::write(data_dir().join("start-error.txt"), text(e)); return; } };
+    let app = match app { Ok(a) => a, Err(e) => {
+        let e = text(e);
+        let _ = std::fs::write(data_dir().join("start-error.txt"), &e);
+        if sandboxed { return; }
+        // Without this the shield would just stay away and nobody would know why.
+        return system::say(&format!("Dhaal could not start, so nothing is being blocked right now.\n\n{e}"));
+    } };
     app.run(|app, e| match e {
         // Closing the window leaves the shield running in the tray.
         RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),

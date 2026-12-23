@@ -2,7 +2,7 @@
 
 use crate::{lists::{self, Category, Kind, ListDef}, rewrite::Rewriter};
 use adblock::{cosmetic_filter_cache::UrlSpecificResources, lists::{FilterSet, ParseOptions}, request::{Request, RequestType}, resources::{PermissionMask, Resource}, Engine};
-use std::{collections::{HashMap, HashSet}, hash::{BuildHasher, BuildHasherDefault, DefaultHasher}};
+use std::{collections::{HashMap, HashSet}, hash::{BuildHasher, BuildHasherDefault, DefaultHasher}, net::{IpAddr, Ipv4Addr}};
 
 #[derive(Debug, Clone)]
 pub struct Verdict {
@@ -25,9 +25,20 @@ pub struct Shield {
     /// Server name -> place in `domain_lists`.
     domains: HashMap<u64, u8, BuildHasherDefault<DefaultHasher>>,
     domain_lists: Vec<&'static ListDef>,
+    /// (first, last, place in `domain_lists`), sorted and apart from each other.
+    addresses: Vec<(u32, u32, u8)>,
+    networks: Vec<(u32, u32, u8)>,
     pub rewriter: Rewriter,
     pub rules: usize,
 }
+
+/// Sorts, and joins what overlaps, so that a look-up needs only the nearest entry.
+fn joined(mut v: Vec<(u32, u32, u8)>) -> Vec<(u32, u32, u8)> {
+    v.sort_unstable();
+    v.dedup_by(|b, a| if b.0 <= a.1 { a.1 = a.1.max(b.1); true } else { false });
+    v
+}
+fn within(v: &[(u32, u32, u8)], ip: u32) -> Option<u8> { v[..v.partition_point(|r| r.0 <= ip)].last().filter(|r| r.1 >= ip).map(|r| r.2) }
 
 fn hash(s: &str) -> u64 { BuildHasherDefault::<DefaultHasher>::default().hash_one(s) }
 
@@ -41,10 +52,18 @@ impl Shield {
         // Debug info keeps each rule's text and list, which is what lets the app say what a request was.
         let mut set = FilterSet::new(true);
         let (mut sources, mut domain_lists, mut domains, mut rewriter, mut rules) = (vec![], vec![], HashMap::default(), Rewriter::default(), 0);
+        let (mut addresses, mut networks) = (vec![], vec![]);
         for (def, text) in texts {
-            if def.kind == Kind::Domains {
+            if def.kind != Kind::Rules {
                 domain_lists.push(*def);
                 let me = domain_lists.len() as u8 - 1;
+                if def.kind != Kind::Domains {
+                    let into = if def.kind == Kind::Networks { &mut networks } else { &mut addresses };
+                    let before = into.len();
+                    into.extend(text.lines().filter_map(lists::network).map(|(a, b)| (a, b, me)));
+                    rules += into.len() - before;
+                    continue;
+                }
                 for d in text.lines().filter_map(|l| l.trim().strip_prefix("||")?.strip_suffix('^')) {
                     rules += 1;
                     // On two lists, the warning about danger is the one that counts.
@@ -68,7 +87,7 @@ impl Shield {
         // Rules must stay unfused, otherwise a match cannot be traced back to its list.
         let mut engine = Engine::new_with_filter_set_no_optimize(set);
         engine.use_resources(resources);
-        Self { engine, sources, domains, domain_lists, rewriter, rules }
+        Self { engine, sources, domains, domain_lists, addresses: joined(addresses), networks: joined(networks), rewriter, rules }
     }
 
     pub fn request(url: &str, source: &str, kind: &str, method: &str) -> Option<Request> {
@@ -76,12 +95,15 @@ impl Shield {
     }
 
     pub fn check(&self, req: &Request) -> Decision {
+        // Danger first: another rule about the same server must not hide it. Dangerous servers are stopped as whole pages too.
+        if let Some(v) = self.dangerous(&req.hostname) {
+            if self.engine.check_network_request_subset(req, true, true).exception.is_none() { return Decision::Block(v); }
+        }
         let r = self.engine.check_network_request(req);
         if !r.should_block() {
             // Second line of defence: known ad and tracker servers, unless a list makes an exception for this very request.
-            // Dangerous servers are stopped as whole pages too.
             if r.exception.is_none() {
-                let v = self.listed_domain(&req.hostname).filter(|v| v.category == Category::Malware || req.is_third_party && !matches!(req.request_type, RequestType::Document));
+                let v = self.listed_domain(&req.hostname).filter(|v| v.category != Category::Malware && req.is_third_party && !matches!(req.request_type, RequestType::Document));
                 if let Some(v) = v {
                     if self.engine.check_network_request_subset(req, true, true).exception.is_none() { return Decision::Block(v); }
                 }
@@ -101,11 +123,27 @@ impl Shield {
     /// For traffic Dhaal does not open: only the server's name is known.
     pub fn check_host(&self, host: &str) -> Option<Verdict> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
+        if let Some(v) = self.dangerous(&host) { return Some(v); }
         let url = format!("https://{host}/");
         let by_rule = ["script", "xmlhttprequest", "image"].iter().find_map(|t| {
             match self.check(&Self::request(&url, APP_SOURCE, t, "GET")?) { Decision::Block(v) => Some(v), _ => None }
         });
         by_rule.or_else(|| self.listed_domain(&host))
+    }
+
+    /// Is this server known for malware, phishing or fraud?
+    fn dangerous(&self, host: &str) -> Option<Verdict> {
+        if let Ok(ip) = host.parse::<Ipv4Addr>() {
+            let list = within(&self.addresses, ip.into()).or_else(|| within(&self.networks, ip.into())).map(|i| self.domain_lists[i as usize]);
+            if let Some(l) = list { return Some(Verdict { category: l.category, rule: host.into(), list: l.name, redirect: None }); }
+        }
+        self.listed_domain(host).filter(|v| v.category == Category::Malware)
+    }
+
+    /// The list that says this address belongs to criminals.
+    pub fn bad_network(&self, ip: IpAddr) -> Option<&'static str> {
+        let ip = crate::net::old_kind(ip)?;
+        within(&self.networks, ip.into()).map(|i| self.domain_lists[i as usize].name)
     }
 
     fn listed_domain(&self, host: &str) -> Option<Verdict> {
@@ -145,7 +183,9 @@ pub mod tests {
             (l("easyprivacy"), "||track.example^\n||news.example/collect?".into()),
             (l("adguard-url"), "$removeparam=utm_source".into()),
             (l("hagezi"), "||telemetry.vendor.example^\n||evil.example^\n".into()),
-            (l("threats"), "||evil.example^\n".into()),
+            (l("threats"), "||evil.example^\n||adnet.example^\n".into()),
+            (l("threat-ips"), "5.6.7.8\n".into()),
+            (l("drop"), "9.9.0.0/16 ; SBL1\n9.9.4.0/24 ; SBL2\n".into()),
         ], "", vec![])
     }
     fn check(s: &Shield, u: &str, src: &str, t: &str) -> Decision { s.check(&Shield::request(u, src, t, "GET").unwrap()) }
@@ -155,9 +195,23 @@ pub mod tests {
         let s = sample();
         let Decision::Block(v) = check(&s, "https://track.example/p.gif", "https://news.example/", "image") else { panic!() };
         assert_eq!((v.category, v.list, v.rule.as_str()), (Category::Tracker, "EasyPrivacy", "||track.example^"));
-        let Decision::Block(v) = check(&s, "https://x.adnet.example/a.js", "https://news.example/", "script") else { panic!() };
+        let Decision::Block(v) = check(&s, "https://news.example/banner-ad.js", "https://news.example/", "script") else { panic!() };
         assert_eq!(v.category, Category::Ad);
         assert!(matches!(check(&s, "https://news.example/app.js", "https://news.example/", "script"), Decision::Allow { rewritten: None }));
+    }
+
+    #[test]
+    fn danger_comes_before_everything_else() {
+        let s = sample();
+        // On an ad list too, but what counts is that it is dangerous: the page itself is stopped.
+        let Decision::Block(v) = check(&s, "https://x.adnet.example/", "https://x.adnet.example/", "document") else { panic!() };
+        assert_eq!(v.category, Category::Malware);
+        assert_eq!(s.check_host("x.adnet.example").unwrap().category, Category::Malware);
+        for (ip, list) in [("5.6.7.8", Some("HaGeZi Threat addresses")), ("9.9.4.7", Some("Spamhaus DROP (criminal networks)")), ("9.9.255.255", Some("Spamhaus DROP (criminal networks)")), ("9.10.0.0", None), ("5.6.7.9", None)] {
+            assert_eq!(s.check_host(ip).map(|v| v.list), list, "{ip}");
+        }
+        // A name that leads to a single listed address may share it with others; a criminal network is always one.
+        assert!(s.bad_network("5.6.7.8".parse().unwrap()).is_none() && s.bad_network("9.9.1.1".parse().unwrap()).is_some() && s.bad_network("::ffff:9.9.1.1".parse().unwrap()).is_some());
     }
 
     #[test]

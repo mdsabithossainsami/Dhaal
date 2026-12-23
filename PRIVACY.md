@@ -8,7 +8,7 @@ To block ads, the web traffic of your browsers and apps passes through Dhaal **o
 
 - **Without the certificate**, Dhaal sees only the *name* of the server an app talks to, such as `example.com`. It blocks ad and tracker servers by name.
 - **With the certificate**, Dhaal also opens encrypted pages, takes the ads out and closes them again. This happens in memory. Pages, messages and passwords are never saved and never sent anywhere.
-- **Known sites for banks, mobile money (bKash, Nagad), payment, passwords, government and health are never opened**, certificate or not. The list is in [sensitive.rs](src/sensitive.rs), and you can add your own sites to it in Settings. A small bank that is missing from the list would be opened like any other site, so add yours if you do not find it there.
+- **Sites of banks, mobile money (bKash, Nagad), payment, passwords and government stay sealed**, certificate or not. Dhaal knows them by a built-in list ([sensitive.rs](src/sensitive.rs)), by their name, and by the owner in their own certificate. In that last case Dhaal hangs up before it asks the site for anything; the address your browser wanted was seen in memory once. Nothing about these sites is written into the history. A small bank that slips through would be opened like any other site, so add yours in Settings to be completely sure.
 
 ## What is saved, only on your PC
 
@@ -19,12 +19,17 @@ In `%LOCALAPPDATA%\Dhaal`:
 | Your settings | until you uninstall |
 | How many ads and trackers each app sent, and to which server | 90 days |
 | The names of websites that had ads or trackers | 90 days, or not at all: **Settings → Keep website names in the history** |
+| The names of websites you hid, and of adult websites | not written down from then on. The sites you hid yourself are listed in your settings |
+| Sums without any name: how much was blocked, and about how much data and time that saved | until you clear the history |
+| Servers recognised as banks by their certificate, so that they are sealed from the start next time | until you uninstall |
 | The certificate and its key, locked with Windows encryption (DPAPI) | until you uninstall |
 | Filter lists | replaced when they are updated |
 
 Dhaal cannot tell a private (incognito) window from a normal one, so websites from private windows are counted too. If you do not want that, turn website names off. The names kept so far are then deleted.
 
-**Settings → Clear history** deletes all counts. The Live page is never written to disk.
+**Hidden websites.** Dhaal recognises well-known adult websites and their ad servers and hides them from the start; you can hide any other site too. Requests from a hidden site are blocked and counted, but no name is kept: not the site's, and not that of the servers it called. What was saved *before* you hid a site stays on your PC, unseen, until you press **Settings → Hidden websites → Erase** or 90 days pass. Dhaal cannot know every adult website, so hide the ones it misses yourself. It only hides them inside Dhaal, not in your browser's own history.
+
+**Reset**, on the Websites page, erases what was saved about that one site. **Settings → Clear history** deletes all counts. The Live page is never written to disk.
 
 ## When Dhaal goes online by itself
 
@@ -35,4 +40,4 @@ Those servers see your IP address, as every website does. Dhaal sends them nothi
 
 ## The certificate
 
-It is made on your PC during setup and is different on every PC. Its key never leaves your PC. A program that already runs with your Windows account could misuse it, as it could misuse your browser. You can remove the certificate in Settings at any time; uninstalling Dhaal removes it too, and Windows asks you to confirm.
+It is made on your PC during setup and is different on every PC. Its key never leaves your PC. It is valid for websites only, and not for the banks, payment and government sites on the built-in list: Windows turns it down there. (Certificates made by versions before 26.12.24.4 do not have these limits. Dhaal offers to replace them.) A program that already runs with your Windows account could misuse it for other sites, as it could misuse your browser. You can remove the certificate in Settings at any time; uninstalling Dhaal removes it too, and Windows asks you to confirm.

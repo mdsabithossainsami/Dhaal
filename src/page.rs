@@ -105,12 +105,35 @@ pub fn meta_charset(html: &str) -> Option<String> {
     None
 }
 
-pub fn blocked_page(host: &str, rule: &str, list: &str, proceed: &str, bn: bool) -> String {
+/// Why a page was not opened.
+pub enum Why {
+    /// It is on a list of dangerous sites.
+    Listed,
+    /// Its name now leads into the home network.
+    Inside,
+    /// It dresses up as this site.
+    Disguise(&'static str),
+    /// The file it wants to hand over has a deceiving name.
+    File,
+}
+
+pub fn blocked_page(host: &str, why: &Why, rule: &str, list: &str, proceed: &str, bn: bool) -> String {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
-    let (title, why, back, go) = if bn {
-        ("Dhaal এই সাইটটা আটকে দিয়েছে", "ক্ষতিকর সাইটের তালিকায় আছে। এখানে ভাইরাস বা প্রতারণা থাকতে পারে।", "ফিরে যান", "ঝুঁকি নিয়ে ঢুকব")
-    } else {
-        ("Dhaal stopped this site", "is on a list of dangerous sites. It may carry malware or be a scam.", "Go back", "Open it anyway")
+    let (title, back, go) = match (why, bn) {
+        (Why::File, true) => ("Dhaal এই file-টা আটকে দিয়েছে", "ফিরে যান", "ঝুঁকি নিয়ে নামাব"),
+        (Why::File, false) => ("Dhaal stopped this download", "Go back", "Download it anyway"),
+        (_, true) => ("Dhaal এই সাইটটা আটকে দিয়েছে", "ফিরে যান", "ঝুঁকি নিয়ে ঢুকব"),
+        (_, false) => ("Dhaal stopped this site", "Go back", "Open it anyway"),
+    };
+    let why = match (why, bn) {
+        (Why::Listed, true) => "ক্ষতিকর সাইটের তালিকায় আছে। এখানে ভাইরাস বা প্রতারণা থাকতে পারে।".into(),
+        (Why::Listed, false) => "is on a list of dangerous sites. It may carry malware or be a scam.".into(),
+        (Why::Inside, true) => "হঠাৎ আপনার বাসার network-এর ভেতরে ঢুকতে চাইছে। Router বা এই PC-তে হাত দেওয়ার কৌশল হতে পারে।".into(),
+        (Why::Inside, false) => "suddenly leads into your home network. That can be a trick to reach your router or this PC.".into(),
+        (Why::Disguise(n), true) => format!("দেখতে {n}-এর মতো, কিন্তু আসলে {n} নয়। এখানে password বা PIN দেবেন না।"),
+        (Why::Disguise(n), false) => format!("looks like {n}, but it is not {n}. Do not type a password or PIN here."),
+        (Why::File, true) => "থেকে এমন একটা file আসছে, যার নাম বা ধরন সাধারণত ভাইরাসের হয়।".into(),
+        (Why::File, false) => "is sending a file whose name or kind is typical of a virus.".into(),
     };
     format!(r#"<!doctype html><html lang="{}"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{title}</title>
 <style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(60rem 40rem at 20% 0,#0f4a36,transparent),radial-gradient(50rem 40rem at 90% 100%,#5a1a26,transparent),#08110e;color:#eef5f1;font:16px/1.6 "Segoe UI Variable Text","Segoe UI","Nirmala UI",sans-serif}}main{{max-width:34rem;margin:1rem;padding:2.2rem;border-radius:22px;background:#ffffff12;border:1px solid #ffffff24;backdrop-filter:blur(24px)}}h1{{font-size:1.7rem;line-height:1.3;margin:0 0 .6rem}}b{{color:#ff9b91}}code{{display:block;margin:1.2rem 0;padding:.7rem 1rem;background:#0005;border-radius:10px;overflow-wrap:anywhere;font-size:.85rem;color:#b5c7be}}a{{color:#b5c7be}}button{{font:inherit;font-weight:600;padding:.6rem 1.3rem;border:0;border-radius:10px;background:#3ddc97;color:#04150d;cursor:pointer;margin-right:1rem}}</style>

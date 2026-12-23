@@ -40,6 +40,23 @@ pub struct Settings {
     pub auto_update: bool,
     /// Keep the names of websites that had ads or trackers, for the history and the summary.
     pub sites_history: bool,
+    /// Sites that are never named, in the lists or on disk.
+    pub hidden: BTreeSet<String>,
+    /// The same for every adult site Dhaal knows.
+    pub hide_adult: bool,
+    /// Servers whose own certificate says that they belong to a bank. Never opened again.
+    pub banks: BTreeSet<String>,
+}
+
+/// Replaces a file as a whole: after a power cut there is either the old one or the new one, never half of one.
+pub fn write_safely(file: &Path, data: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let tmp = file.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    drop(f);
+    Ok(std::fs::rename(tmp, file)?)
 }
 
 impl Default for Settings {
@@ -48,6 +65,7 @@ impl Default for Settings {
             enabled: true, https: false, deep_all: false, gpc: true, autostart: false, lang: "en".into(), onboarded: false,
             lists: Default::default(), sites_off: Default::default(), sealed: Default::default(), apps: Default::default(),
             refused: Default::default(), custom_rules: String::new(), port: 47_821, theme: "aurora".into(), auto_update: true, sites_history: true,
+            hidden: Default::default(), hide_adult: true, banks: Default::default(),
         }
     }
 }
@@ -65,10 +83,7 @@ impl Settings {
     }
 
     pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
-        let tmp = dir.join("settings.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(tmp, Self::file(dir))?;
-        Ok(())
+        write_safely(&Self::file(dir), serde_json::to_string_pretty(self)?.as_bytes())
     }
 
     pub fn list_on(&self, l: &crate::lists::ListDef) -> bool { l.core || *self.lists.get(l.id).unwrap_or(&l.default_on) }

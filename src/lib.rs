@@ -1,6 +1,7 @@
 pub mod ca;
 pub mod companies;
 pub mod core;
+pub mod hidden;
 pub mod lists;
 pub mod net;
 pub mod page;

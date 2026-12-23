@@ -84,6 +84,16 @@ fn registry(key: PCWSTR, name: PCWSTR, flag: Option<&str>) -> Result<()> {
     }
 }
 
+/// Closes ways to slip foreign code into this program: Windows' own files come from Windows' folder first, and nothing
+/// is loaded from the network, from the current folder, or from files that a sandboxed program wrote.
+pub fn harden() {
+    let policy: u32 = 1 | 2 | 4; // NoRemoteImages, NoLowMandatoryLabelImages, PreferSystem32Images
+    unsafe {
+        let _ = windows::Win32::System::LibraryLoader::SetDllDirectoryW(w!(""));
+        let _ = SetProcessMitigationPolicy(ProcessImageLoadPolicy, &policy as *const _ as _, 4);
+    }
+}
+
 /// Runs as a second tiny process: if Dhaal is killed, this puts the proxy setting back.
 pub fn watchdog(dir: &Path, pid: u32) {
     unsafe {
@@ -97,6 +107,12 @@ pub fn watchdog(dir: &Path, pid: u32) {
 
 pub fn open_url(url: &str) {
     unsafe { windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL); }
+}
+
+/// A plain message from Windows, for when there is no window of ours.
+pub fn say(text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_SETFOREGROUND};
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Dhaal"), MB_ICONWARNING | MB_SETFOREGROUND); }
 }
 
 /// Runs one of Windows' own tools as administrator and waits for it. Windows asks the user first.

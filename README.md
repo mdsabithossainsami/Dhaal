@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/mdsabithossainsami/Dhaal?label=Version&color=2EA44F" alt="Newest version"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/mdsabithossainsami/Dhaal?display_name=release&label=Version&color=2EA44F" alt="Newest version"></a>
   <img src="https://img.shields.io/badge/Made%20with-Rust-B7410E?logo=rust&logoColor=white" alt="Made with Rust">
   <img src="https://img.shields.io/badge/Window-Tauri-24C8DB?logo=tauri&logoColor=white" alt="Window made with Tauri">
   <a href="LICENSE.md"><img src="https://img.shields.io/badge/Licence-PolyForm%20Noncommercial-2EA44F" alt="Licence: PolyForm Noncommercial"></a>
@@ -40,6 +40,8 @@ I made Dhaal just for myself. The Brave browser has a shield that blocks everyth
 
 It worked. So I thought: why keep it to myself? Now it is for everyone, free.
 
+> **We pay for content, not for ads.** The internet, the phone, the PC, the subscriptions: we already pay for what we want to see. So I believe that watching an ad or not is our own choice, and our right. Dhaal gives that choice back. And if you want to support a site you love, one click switches the shield off for it.
+
 > 🤖 **Yes, I made it with AI.** The idea, the choices and the testing are mine; the code was written with the help of AI, on top of good open-source projects. All of them are named, with thanks, in [CREDITS](CREDITS.md).
 
 ## ✨ What is inside
@@ -49,10 +51,13 @@ It worked. So I thought: why keep it to myself? Now it is for everyone, free.
 | 🛡️ **One shield for everything** | Blocks ads and trackers in all your browsers, and in apps too |
 | ▶️ **YouTube without ads** | Takes ads out of videos and pages, not only the ones beside them |
 | 🔎 **Who is watching you?** | See which app, which website and which company tries to track you, and how often |
+| 💾 **Data and time saved** | On top of the overview: ads blocked, about how much bandwidth and how much time you saved |
+| 🙈 **Hide or reset a site** | Keep any website out of every list, or start it from zero. Adult sites are hidden from the start |
 | 📅 **History** | Every day of the last 30 days, or all of it. Open a day to see everything from it |
 | 🏆 **The short version** | Who sends the most ads, and who tries hardest to track you |
 | 📡 **Live** | Watch it happen: which app is talking to whom, right now |
-| ☣️ **Bad sites** | Warns before known phishing, scam and malware pages |
+| ☣️ **Less risk of a virus** | Stops known malware, phishing and scam servers in every app, warns about addresses that pretend to be another site, and about downloads such as `bill.pdf.exe` |
+| 🏦 **Banks stay private** | Dhaal keeps out of bank, bKash, Nagad, payment and sign-in sites. [Here is how](#-is-it-safe) |
 | 🎛️ **You decide** | Turn the shield off for one site, one app, 15 minutes or completely, with one click |
 | 🎨 **Seven looks** | Four glass themes, a deep black one, a clean white one, or the same as Windows |
 | 🔄 **Updates by itself** | New versions and fresh filters arrive without you doing anything |
@@ -63,7 +68,7 @@ It worked. So I thought: why keep it to myself? Now it is for everyone, free.
 <table>
   <tr>
     <td width="50%"><img src="images/live.jpg" alt="The Live page: every blocked request with its time, app, server and company"></td>
-    <td width="50%"><img src="images/websites.jpg" alt="The Websites page in the Dusk glass theme, with a switch for each site"></td>
+    <td width="50%"><img src="images/websites.jpg" alt="The Websites page in the Dusk glass theme, with a switch, Hide and Reset for each site"></td>
   </tr>
   <tr>
     <td align="center"><b>Live</b><br><sub>Which app is talking to whom, this second</sub></td>
@@ -76,6 +81,14 @@ It worked. So I thought: why keep it to myself? Now it is for everyone, free.
   <tr>
     <td align="center"><b>History</b><br><sub>Every day, one click away</sub></td>
     <td align="center"><b>The short version</b><br><sub>Who sends the most ads, and who tracks the most</sub></td>
+  </tr>
+  <tr>
+    <td><img src="images/hidden.jpg" alt="Settings: hidden websites, with a switch that hides adult websites"></td>
+    <td><img src="images/warning.jpg" alt="The page shown instead of a dangerous site, with a way back and a way past it"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Hidden websites</b><br><sub>Protected like the rest, named nowhere</sub></td>
+    <td align="center"><b>A warning in time</b><br><sub>In place of a dangerous page. You can still go on if you are sure</sub></td>
   </tr>
 </table>
 
@@ -99,15 +112,16 @@ It worked. So I thought: why keep it to myself? Now it is for everyone, free.
   <img src="images/how.svg" alt="Your browsers and apps ask for a page; Dhaal, on your PC, stops ads and trackers, lets the rest through, and cuts out ads on the way back" width="100%">
 </p>
 
-The web traffic of your browsers and of most apps passes through Dhaal first. It compares each request with about 600,000 filter rules, right on your PC, and stops the bad ones before they leave. With your permission, it also cuts out the ads that hide *inside* pages and videos.
+The web traffic of your browsers and of most apps passes through Dhaal first. It compares each request with almost 900,000 filter rules, right on your PC, and stops the bad ones before they leave. With your permission, it also cuts out the ads that hide *inside* pages and videos.
 
-**The counter is honest.** Each block is counted once, at the moment it happens. Ads that are only hidden from view are not counted.
+**The counter is honest.** Each block is counted once, at the moment it happens. Ads that are only hidden from view are not counted. The data and time saved are **estimates**, and the app says so: a blocked ad never arrives, so nobody can weigh it. Dhaal uses the average size of the ads that seven large websites really sent (measured in December 2026, rounded down), 0.05 seconds for each blocked file in a browser, and 5 seconds for an ad inside a YouTube video.
 
 ## 📥 Install in one minute
 
 1. Open [**Releases**](../../releases/latest) and download **`Dhaal-Setup.exe`**.
 2. Run it. Windows will probably show a blue **"Windows protected your PC"** box, because I have not bought a certificate to sign the file. If you trust this page, press **More info → Run anyway**. If you are not sure, don't install it. Each release shows the SHA-256 of the file, so you can check your download.
-3. Press **Next** a few times. You can choose the folder, and there is one question:
+3. **Choose the folder.** The suggested one is fine; **Browse** takes any other folder or drive, for example `D:\Apps`. To move Dhaal later, run the setup again and pick another folder: your settings and history come along.
+4. There is one question:
 
 **"To block YouTube ads, a CA certificate needs your permission."**
 
@@ -129,7 +143,14 @@ A fair question, because an ad blocker for the whole PC sits in a sensitive plac
 
 - **Everything happens on your PC.** There is no account and no Dhaal server. Nothing about you is sent anywhere.
 - **The certificate is made on your own PC**, is different on every PC, and its key is locked with Windows encryption. It lets Dhaal open encrypted pages in memory, take out the ads and close them again.
-- **Known sites for banks, bKash, Nagad, payment, passwords, government and health are never opened.** You can add your own sites to that list.
+- **Bank, bKash, Nagad, payment, password and government sites stay sealed.** Four checks stand behind that:
+  1. a built-in list of more than 300 names, the banks of Bangladesh I could find among them, and the sites you add yourself
+  2. names that say what they are, such as `…bank.com`, `pay.…` or `….gov.bd`
+  3. the site's own certificate: if it was given to a bank, Dhaal hangs up before it asks for anything, and your browser goes there by itself
+  4. Dhaal's certificate is **not valid** for the listed names. Even if somebody stole its key, Windows would turn it down there
+
+  A small bank that slips through all of this can still be opened like any other site. If you want to be completely sure about yours, add it in **Settings → Sites that are never opened**.
+- **The certificate can vouch for websites only**, not for programs or mail.
 - **An update is installed only if it carries the signature of Dhaal's own key.**
 - **You don't have to take my word for it.** The whole source code is here. Start with [sensitive.rs](src/sensitive.rs) (what is never opened), [ca.rs](src/ca.rs) (the certificate) and [proxy.rs](src/proxy.rs) (what happens to your traffic).
 
@@ -140,7 +161,7 @@ What is saved, for how long, and when Dhaal goes online: [PRIVACY](PRIVACY.md).
 - **No blocker catches 100%.** Websites change every day, and an ad may slip through until the filters catch up.
 - Apps that ignore the Windows proxy setting, and some Microsoft Store apps, are outside the shield.
 - On sites that check for robots (Cloudflare and similar), some ads inside the page may stay.
-- It does not replace an antivirus.
+- **It does not replace an antivirus.** Dhaal stops known dangerous servers and some tricks on the way in. It does not look into the files on your PC, and it does not see programs that go around the Windows proxy setting. Keep Windows Security on.
 - It was tested on **one Windows 11 PC with the Brave browser**. Windows 10, Chrome, Edge and Firefox are not tested yet. If something does not work, [tell me](../../issues/new).
 
 Dhaal is given as it is, without any guarantee.
