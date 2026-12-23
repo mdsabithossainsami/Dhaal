@@ -2,8 +2,6 @@
   <img src="images/banner.svg" alt="Dhaal: no ads and no trackers on your whole PC" width="100%">
 </p>
 
-<h3 align="center">No ads. No trackers. On your whole PC.</h3>
-
 <p align="center">
   <b>Windows 10 / 11</b> &nbsp;·&nbsp; free &nbsp;·&nbsp; no account &nbsp;·&nbsp; runs entirely on your PC
 </p>
@@ -97,16 +95,11 @@ It worked. So I thought: why keep it to myself? Now it is for everyone, free.
 
 ## ⚙️ How it works
 
-```mermaid
-flowchart LR
-  A["🌐 Browsers<br>and apps"] --> B{"🛡️ Dhaal<br>on your PC"}
-  B -- "ad or tracker" --> C["❌ stopped<br>and counted"]
-  B -- "everything else" --> D["✅ the internet"]
-  D -- "page or video" --> E["✂️ ads inside<br>are cut out"]
-  E --> A
-```
+<p align="center">
+  <img src="images/how.svg" alt="Your browsers and apps ask for a page; Dhaal, on your PC, stops ads and trackers, lets the rest through, and cuts out ads on the way back" width="100%">
+</p>
 
-The web traffic of your browsers and of most apps passes through Dhaal first. It compares the request with about 600,000 filter rules, right on your PC, and stops the bad ones before they leave. With your permission, it also cuts out the ads that hide *inside* pages and videos.
+The web traffic of your browsers and of most apps passes through Dhaal first. It compares each request with about 600,000 filter rules, right on your PC, and stops the bad ones before they leave. With your permission, it also cuts out the ads that hide *inside* pages and videos.
 
 **The counter is honest.** Each block is counted once, at the moment it happens. Ads that are only hidden from view are not counted.
 
@@ -154,7 +147,7 @@ Dhaal is given as it is, without any guarantee.
 
 ## 🧰 What it is built with
 
-- **Languages:** [Rust](https://www.rust-lang.org) (about 66%: the shield itself), JavaScript (24%), CSS (6%) and HTML (the window), and a little [Inno Setup](https://jrsoftware.org/isinfo.php) script (the installer)
+- **Languages:** [Rust](https://www.rust-lang.org) (most of it: the shield itself), JavaScript, CSS and HTML (the window), and a little [Inno Setup](https://jrsoftware.org/isinfo.php) script (the installer)
 - **The filter engine:** [adblock-rust](https://github.com/brave/adblock-rust), the one Brave uses
 - **The window:** [Tauri](https://tauri.app)
 - **The filters:** EasyList, uBlock Origin, Brave, AdGuard, HaGeZi, IndianList, URLhaus and others. They are not inside Dhaal; it downloads them from their makers
