@@ -13,7 +13,7 @@ Dhaal now runs on Linux: Ubuntu, Kali, Debian, Mint, Fedora, openSUSE, Arch and 
 - **Commands for the terminal**, such as `dhaal status`, `dhaal pause 15m`, `dhaal allow example.com` and `dhaal doctor`
 - **Puts everything back** when it stops, crashes or is removed
 
-Nothing changes on Windows with this edition.
+**On Windows:** Firefox could miss the shield, because Dhaal refused to hand it the proxy script. And after a blocked request it tried again several times and then went around the shield. Both are fixed, and every block in Firefox counts once.
 
 ## 26.12.24.4
 

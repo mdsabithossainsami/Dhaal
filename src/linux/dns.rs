@@ -281,6 +281,8 @@ pub struct Dns {
     /// Fixed by the user; otherwise found out, again and again.
     fixed: Vec<SocketAddr>,
     servers: RwLock<Vec<SocketAddr>>,
+    /// Where we answer ourselves. A router that names this computer as the name server for the home names it to this computer too.
+    mine: RwLock<HashSet<SocketAddr>>,
     /// The one that answered last goes first.
     best: AtomicUsize,
     kept: Mutex<LruCache<Vec<u8>, Kept>>,
@@ -294,7 +296,7 @@ const AGAIN: Duration = Duration::from_secs(60);
 impl Dns {
     pub fn new(core: Arc<Core>, fixed: Vec<SocketAddr>) -> Arc<Self> {
         let n = |n| NonZeroUsize::new(n).unwrap();
-        Arc::new(Self { core, servers: RwLock::new(fixed.clone()), fixed, best: Default::default(), kept: Mutex::new(LruCache::new(n(4000))), counted: Mutex::new(LruCache::new(n(4000))), busy: Arc::new(Semaphore::new(600)) })
+        Arc::new(Self { core, servers: RwLock::new(fixed.clone()), fixed, mine: Default::default(), best: Default::default(), kept: Mutex::new(LruCache::new(n(4000))), counted: Mutex::new(LruCache::new(n(4000))), busy: Arc::new(Semaphore::new(600)) })
     }
 
     pub fn upstream(&self) -> Vec<SocketAddr> { self.servers.read().clone() }
@@ -327,6 +329,7 @@ impl Dns {
         // Port 0 is for tests: both must have the same one.
         let at = udp.local_addr()?;
         let tcp = TcpListener::bind(at).await.with_context(|| format!("{at} is taken"))?;
+        self.mine.write().insert(at);
         let me = self.clone();
         tokio::spawn(async move {
             let mut buf = vec![0; 4096];
@@ -403,6 +406,13 @@ impl Dns {
         Some(answer)
     }
 
+    /// Whom to ask for somebody at `from`. Never ourselves, and nobody who sends his own questions to us: they would go round in circles.
+    fn others(&self, from: IpAddr) -> Vec<SocketAddr> {
+        let mine = self.mine.read();
+        let all: Vec<SocketAddr> = self.servers.read().iter().copied().filter(|s| !mine.contains(s) && (old_kind(s.ip()).map(IpAddr::V4).unwrap_or(s.ip()) != from || from.is_loopback())).collect();
+        if all.is_empty() { PUBLIC.to_vec() } else { all }
+    }
+
     async fn look_up(&self, query: &[u8], from: IpAddr, tcp: bool) -> Option<Vec<u8>> {
         // Everything but the number has to be the same, wishes for signatures included.
         let key: Vec<u8> = query[2..].iter().map(u8::to_ascii_lowercase).collect();
@@ -415,9 +425,7 @@ impl Dns {
                 return Some(a);
             }
         }
-        // Does the server we ask send its own questions to us? Then asking it back would go round in circles.
-        let mut all: Vec<SocketAddr> = self.servers.read().iter().copied().filter(|s| old_kind(s.ip()).map(IpAddr::V4).unwrap_or(s.ip()) != from || from.is_loopback()).collect();
-        if all.is_empty() { all = PUBLIC.to_vec(); }
+        let all = self.others(from);
         let first = self.best.load(Relaxed) % all.len();
         for round in 0..2 {
             for i in 0..all.len() {
@@ -525,6 +533,22 @@ mod tests {
             // The server behind us is dead: that is said, instead of keeping the program waiting for ever.
             assert_eq!(ask(port, &ask_for("news.example", A).unwrap(), false, Duration::from_secs(20)).await.unwrap()[3] & 15, 2);
         });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn never_asks_in_a_circle() {
+        let dir = std::env::temp_dir().join(format!("dhaal-dns3-{}", std::process::id()));
+        let (this, router): (SocketAddr, SocketAddr) = ("192.168.0.5:53".parse().unwrap(), "192.168.0.1:53".parse().unwrap());
+        let d = Dns::new(Arc::new(Core::for_names(&dir).unwrap()), vec![this, router]);
+        let here = IpAddr::from([127, 0, 0, 1]);
+        // Another program's server on this computer is fine.
+        assert_eq!(d.others(here), [this, router]);
+        d.mine.write().insert(this);
+        assert_eq!(d.others(here), [router]);
+        // The router itself asks: only somebody out there can know.
+        assert_eq!(d.others(router.ip()), PUBLIC);
+        drop(d);
         fs::remove_dir_all(dir).unwrap();
     }
 

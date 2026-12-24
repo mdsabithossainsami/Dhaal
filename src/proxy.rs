@@ -75,6 +75,16 @@ impl std::fmt::Display for Blocked { fn fmt(&self, f: &mut std::fmt::Formatter) 
 impl std::error::Error for Blocked {}
 type Answer = Result<Response<Body>, Blocked>;
 
+/// Firefox does not take silence for an answer: it asks five times more, and then goes around the proxy, straight to the tracker.
+/// So it is told "no", in a form that a page of another origin sees as the same failure.
+fn refused_aloud(h: &HeaderMap, a: Answer) -> Answer {
+    if a.is_ok() || !text(h, header::USER_AGENT).contains(" Gecko/") { return a; }
+    let mut r = status(StatusCode::FORBIDDEN);
+    r.headers_mut().insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(r)
+}
+
 /// Windows' script tools stay offline, unless the user has said otherwise for one of them.
 fn tool_stopped(c: &Conn, req: &Request<Incoming>) -> bool {
     let Some(tool) = c.app.script_tool() else { return false };
@@ -334,7 +344,7 @@ async fn handle(c: Conn, req: Request<Incoming>) -> Answer {
     if let Some(rest) = path.strip_prefix("/.dhaal-") { return Ok(ours(&c, &host, rest, req).await); }
 
     let k = kind(req.headers(), req.method(), req.uri().path());
-    if let Some(s) = &c.stop { return if k == "document" { Ok(warning(&core, &host, &url, s)) } else { Err(Blocked) }; }
+    if let Some(s) = &c.stop { return if k == "document" { Ok(warning(&core, &host, &url, s)) } else { refused_aloud(req.headers(), Err(Blocked)) }; }
     if c.scheme == "https" && matches!(k, "document" | "subdocument") && req.method() == Method::GET && core.is_direct(&host) { return Ok(by_yourself(&c, &url)); }
     let referer = text(req.headers(), header::REFERER);
     let origin = text(req.headers(), header::ORIGIN);
@@ -368,7 +378,7 @@ async fn handle(c: Conn, req: Request<Incoming>) -> Answer {
             if !block && hands_off { core.stats.plain(&c.app); return Ok(forward(c, req, send_url, url, site, k, filter, checked, shield).await); }
             let answer = if !block { None } else if k == "document" {
                 Some(Ok(warning(&core, &host, &url, &Stop { why: Why::Listed, rule: v.rule.clone(), list: v.list })))
-            } else { Some(blocked(k, v.redirect.as_deref(), origin)) };
+            } else { Some(refused_aloud(req.headers(), blocked(k, v.redirect.as_deref(), origin))) };
             // When an HTTP/1 connection that was used before closes without an answer, a browser sends the same
             // request again on a new one. Some programs (.NET) do so after a first request too.
             // That is still one block: the second try is not counted.
@@ -856,6 +866,22 @@ mod tests {
         (core, port, dir)
     }
     fn counts(c: &Core) -> Totals { c.stats.pulse(0, 0).unwrap().totals }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn firefox_gets_a_no_that_it_does_not_go_around() {
+        let (core, port, dir) = started("firefox").await;
+        let ad = format!("GET http://127.0.0.1:{}/banner-ad.gif", server().await);
+        let mut io = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        // It never repeats a request that was answered, so two are two.
+        for n in 1..=2 {
+            let a = ask_with(&mut io, &ad, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0\r\n").await.to_ascii_lowercase();
+            assert!(a.contains(" 403 ") && a.contains("cross-origin-resource-policy: same-origin") && !a.contains("access-control-allow-origin"), "{a}");
+            assert_eq!(counts(&core).blocked, n);
+        }
+        // Chrome says "like Gecko", and understands silence.
+        assert_eq!(ask_with(&mut io, &ad, "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\r\n").await, "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_counter_equals_what_was_really_blocked() {
