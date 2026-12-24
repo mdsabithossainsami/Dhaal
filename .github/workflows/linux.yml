@@ -20,7 +20,6 @@ jobs:
       matrix:
         include:
           - { arch: x86_64, os: ubuntu-22.04 }
-          - { arch: aarch64, os: ubuntu-22.04-arm }
     # The oldest system that has the window's library; what is built here runs on newer ones too.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -52,7 +51,6 @@ jobs:
         run: |
           cli=target/${{ matrix.arch }}-unknown-linux-musl/release/dhaal-cli
           linux/package.sh ${{ matrix.arch }} dist $cli target/release/dhaal
-          linux/package.sh ${{ matrix.arch }} dist $cli
           linux/appimage.sh ${{ matrix.arch }} dist $cli target/release/dhaal
       - uses: actions/upload-artifact@v4
         with: { name: 'packages-${{ matrix.arch }}', path: dist/, if-no-files-found: error }
@@ -66,7 +64,6 @@ jobs:
         include:
           - { os: ubuntu-22.04, arch: x86_64 }
           - { os: ubuntu-24.04, arch: x86_64 }
-          - { os: ubuntu-24.04-arm, arch: aarch64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -102,9 +99,6 @@ jobs:
           - { image: 'fedora:latest', kind: rpm }
           - { image: 'opensuse/tumbleweed', kind: rpm }
           - { image: 'archlinux:latest', kind: arch }
-          - { image: 'rockylinux:9', kind: rpm-server }
-          - { image: 'ubuntu:20.04', kind: deb-server }
-          - { image: 'alpine:latest', kind: tar }
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

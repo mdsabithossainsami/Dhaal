@@ -150,16 +150,13 @@ The same shield, the same window, and a few things that only Linux gets. Pick th
 | Fedora, openSUSE Tumbleweed | `Dhaal-linux-x86_64.rpm` | `sudo dnf install ./Dhaal-linux-x86_64.rpm`<br>`sudo zypper install --allow-unsigned-rpm ./Dhaal-linux-x86_64.rpm` |
 | Arch, Manjaro, EndeavourOS | `Dhaal-linux-x86_64.pkg.tar.zst` | `sudo pacman -U Dhaal-linux-x86_64.pkg.tar.zst` |
 | Other desktops | `Dhaal-linux-x86_64.AppImage` | make it executable and start it |
-| Servers, and older or smaller systems | `Dhaal-server-linux-x86_64.…` | the same way; the `.tar.gz` holds one program that runs anywhere |
-
-For a Raspberry Pi and other ARM computers (64 bit), take the files with `aarch64` in their name.
 
 **What only Linux has**
 
 - **Cover every program (DNS).** Terminal tools, games, Snap and Flatpak apps often ignore the proxy setting. With one switch they are covered too: known ad, tracker and malware servers simply have no address any more
 - **Cover the home network.** Enter this computer in your router as DNS server, and phones and TVs are protected as well
 - **The certificate goes into every browser by itself**: Chrome, Brave, Edge, Firefox and their relatives, also as Snap or Flatpak. You are asked once
-- **No window needed.** `dhaal run` or `dhaal service on`, for servers and small computers
+- **No window needed.** `dhaal run` or `dhaal service on` keeps the shield up in the background
 - **Commands for everything:**
 
 ```bash
