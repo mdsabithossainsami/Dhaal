@@ -258,7 +258,7 @@ fn open(what: &str) {
 }
 
 #[tauri::command]
-async fn check_update(s: State<'_, Shell>) -> Out { let c = s.core.clone(); c.updater.check(&c.net, &c.dir, VERSION, true).await.map_err(text) }
+async fn check_update(s: State<'_, Shell>) -> Out { let c = s.core.clone(); c.updater.check(&c.net, &c.dir, updater::NUMBER, true).await.map_err(text) }
 
 #[tauri::command]
 async fn install_update(s: State<'_, Shell>) -> Out {
@@ -365,7 +365,7 @@ fn background(app: AppHandle, core: Arc<Core>) {
         loop {
             let auto = c.settings.read().auto_update;
             if auto && stats::now() >= next {
-                let ok = c.updater.check(&c.net, &c.dir, VERSION, true).await.is_ok();
+                let ok = c.updater.check(&c.net, &c.dir, updater::NUMBER, true).await.is_ok();
                 next = stats::now() + if ok { 6 * 3600 } else { 3600 };
             }
             // Never under the user's hands: with the window open, it offers the update instead.

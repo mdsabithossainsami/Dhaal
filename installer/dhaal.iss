@@ -1,7 +1,7 @@
 ; Installs for the current user. Only adding the certificate asks for an administrator.
-; The version comes from the built program, so it is written down in one place only (Cargo.toml).
+; The version comes from the built program, so it is not written down here again.
 #define Program "..\target\release\dhaal.exe"
-#define Version StringChange(GetStringFileInfo(Program, "ProductVersion"), "+", ".")
+#define Version GetStringFileInfo(Program, "ProductVersion")
 [Setup]
 AppId={{6B1E3A52-8C1B-4B52-9E0E-3D2F5B7C9A41}
 AppName=Dhaal

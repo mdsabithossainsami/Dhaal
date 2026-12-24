@@ -1,12 +1,12 @@
 # Builds, signs and publishes a new version of Dhaal. Every installed copy then updates itself.
 #
-#   1. Write the new version in Cargo.toml and tauri.conf.json (26.12.24+4: the date and the edition), and what changed in
-#      CHANGELOG.md (there it is 26.12.24.4).
+#   1. Write the new version in Cargo.toml (26.12.25+5), tauri.conf.json (26.12.5) and CHANGELOG.md (26.12.5).
+#      26.12.25 becomes the tag. Installed copies compare it, so it has to be higher than every tag before; 26.12.5 is what people see.
 #   2. .\release.ps1 -Key D:\safe\update-key.txt            builds and signs
 #      .\release.ps1 -Key D:\safe\update-key.txt -Publish   and puts it on GitHub (needs `gh auth login` once)
 #
-# The Linux packages are built and tried on GitHub (.github/workflows/linux.yml). With -Linux, the ones from the last good run of
-# the main branch are fetched, signed here and published together with the installer.
+# The Linux packages are built and tried on GitHub (.github/workflows/linux.yml). With -Linux, the ones from the good run for this
+# commit are fetched, signed here and published together with the installer.
 #
 # The key is the secret half of update-key.pub. Keep it out of this folder and keep a second copy: without it
 # no installed copy accepts an update any more.
@@ -14,13 +14,14 @@ param([Parameter(Mandatory)][string]$Key, [switch]$Publish, [switch]$Linux, [str
 $ErrorActionPreference = 'Stop'; Set-Location $PSScriptRoot
 function Must($what) { if ($LASTEXITCODE) { throw "$what failed" } }
 
-$version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
-# On GitHub the edition is left out: Dhaal 0.2.0 understands only three numbers and would never see the update. Only a second
-# release on one day has to carry it, and 0.2.0 then waits for the next day's.
-$tag = "v$($version -replace '\+.*')"
-if ($Publish) { $null = & $Gh release view $tag --repo mdsabithossainsami/Dhaal --json tagName 2>$null; if (-not $LASTEXITCODE) { $tag = "v$($version -replace '\+', '.')" } }
+$m = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "((\d+\.\d+)\.\d+)\+(\d+)"')
+if (-not $m.Success) { throw 'The version in Cargo.toml has to look like 26.12.25+5.' }
+$tag = "v$($m.Groups[1].Value)"; $version = "$($m.Groups[2].Value).$($m.Groups[3].Value)"
+if ($Publish) {
+  $last = & $Gh release view --repo mdsabithossainsami/Dhaal --json tagName --jq .tagName; Must 'Asking for the last release'
+  if ([version]$tag.Substring(1) -le [version]$last.Substring(1)) { throw "$tag is not higher than $last, so nobody would get it as an update." }
+}
 if ((Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version -ne $version) { throw 'Cargo.toml and tauri.conf.json have different versions.' }
-$version = $version -replace '\+', '.'
 $notes = [regex]::Match((Get-Content CHANGELOG.md -Raw -Encoding UTF8), "(?ms)^## $([regex]::Escape($version))\s*\r?\n(.+?)(?=^## |\z)").Groups[1].Value.Trim()
 if (-not $notes) { throw "CHANGELOG.md says nothing about $version." }
 
@@ -31,8 +32,8 @@ cargo build --release --bin sign; Must 'Building the signing tool'
 & target\release\sign.exe $Key $tag installer\Dhaal-Setup.exe; Must 'Signing'
 $files = @('installer\Dhaal-Setup.exe', 'installer\Dhaal-Setup.exe.sig')
 if ($Linux) {
-  $run = & $Gh run list --repo mdsabithossainsami/Dhaal --workflow linux.yml --branch main --status success --limit 1 --json databaseId,headSha | ConvertFrom-Json; Must 'Asking for the Linux packages'
-  if ($run.headSha -ne (git rev-parse HEAD)) { throw 'The last good run on GitHub was not for this commit. Push it and wait for the run.' }
+  $run = & $Gh run list --repo mdsabithossainsami/Dhaal --workflow linux.yml --commit (git rev-parse HEAD) --status success --limit 1 --json databaseId | ConvertFrom-Json; Must 'Asking for the Linux packages'
+  if (-not $run) { throw "There is no good run on GitHub for this commit. Push it and wait for the run." }
   if (Test-Path dist) { Remove-Item dist -Recurse }
   & $Gh run download $run.databaseId --repo mdsabithossainsami/Dhaal --pattern 'packages-*' --dir dist; Must 'Fetching the Linux packages'
   foreach ($p in Get-ChildItem dist -Recurse -File | Where-Object Extension -ne '.sig') { & target\release\sign.exe $Key $tag $p.FullName; Must "Signing $($p.Name)"; $files += $p.FullName, "$($p.FullName).sig" }
@@ -41,6 +42,6 @@ if ($Linux) {
 
 if ($Publish) {
   $file = New-TemporaryFile; [IO.File]::WriteAllText($file, $notes)
-  & $Gh release create $tag @files --repo mdsabithossainsami/Dhaal --title "Dhaal $version" --notes-file $file; Must 'Publishing'
+  & $Gh release create $tag @files --repo mdsabithossainsami/Dhaal --target (git rev-parse HEAD) --latest --title "Dhaal $version" --notes-file $file; Must 'Publishing'
   Remove-Item $file
 }

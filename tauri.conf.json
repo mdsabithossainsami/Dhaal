@@ -1,6 +1,6 @@
 {
   "productName": "Dhaal",
-  "version": "26.12.24+4",
+  "version": "26.12.5",
   "identifier": "app.dhaal.shield",
   "build": { "frontendDist": "ui" },
   "app": {

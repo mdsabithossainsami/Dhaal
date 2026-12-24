@@ -5,7 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 arch=$1 out=$(mkdir -p "$2" && realpath "$2") cli=$(realpath "$3") app=${4:+$(realpath "$4")}
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr + .)
+# "26.12.25+5" is shown as 26.12.5.
+version=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*+\([0-9]*\)"/\1.\2/p' Cargo.toml | head -1); [ -n "$version" ]
 case $arch in x86_64) deb=amd64 ;; aarch64) deb=arm64 ;; *) echo "unknown: $arch" >&2; exit 1 ;; esac
 if [ -n "$app" ]; then name=dhaal other=dhaal-server base=Dhaal-linux-$arch; else name=dhaal-server other=dhaal base=Dhaal-server-linux-$arch; fi
 about="Blocks ads, trackers and malware in every browser and app"

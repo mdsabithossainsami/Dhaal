@@ -97,7 +97,7 @@ mod cli {
             "serve" => runtime()?.block_on(service::serve()),
             "hook" => if arg == "start" { service::hook() } else { service::unhook(); Ok(()) },
             "system-cert" => { if system::uid() != 0 { bail!("this needs an administrator"); } roots::as_admin(system::asked_by().unwrap_or(0), if arg == "add" { Some(Path::new(a.get(2).context("no file")?)) } else { None }) }
-            "install-update" => { let [_, file, version, sig] = a else { bail!("not enough given") }; if system::uid() != 0 { bail!("this needs an administrator"); } updater::install_package(Path::new(file), version, sig, VERSION) }
+            "install-update" => { let [_, file, version, sig] = a else { bail!("not enough given") }; if system::uid() != 0 { bail!("this needs an administrator"); } updater::install_package(Path::new(file), version, sig, updater::NUMBER) }
             "purge" => service::purge(),
             "leave" => { leave(&dir)?; if let Ok(der) = fs::read(dir.join("ca.cer")) { roots::take_out_of_browsers(&der)?; } Ok(()) }
             // Installed anew: the service has to run the new program.
@@ -310,7 +310,7 @@ mod cli {
         if system::uid() == 0 { bail!("please run this as yourself; it asks for the administrator when it needs one"); }
         runtime()?.block_on(async {
             let core = std::sync::Arc::new(dhaal::core::Core::new(dir)?);
-            core.updater.check(&core.net, dir, VERSION, true).await?;
+            core.updater.check(&core.net, dir, updater::NUMBER, true).await?;
             let s = core.updater.state.lock().clone();
             match (s.ready, s.version) {
                 (true, Some(v)) => {

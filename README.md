@@ -17,6 +17,7 @@
   &nbsp;·&nbsp; <a href="#-a-look-inside">Pictures</a>
   &nbsp;·&nbsp; <a href="#-is-it-safe">Is it safe?</a>
   &nbsp;·&nbsp; <a href="#-linux">Linux</a>
+  &nbsp;·&nbsp; <a href="PRIVACY.md">Privacy</a>
   &nbsp;·&nbsp; <a href="CHANGELOG.md">What changed</a>
 </p>
 
@@ -116,7 +117,7 @@ It worked. So I thought: why keep it to myself? Now it is for everyone, free.
 
 The web traffic of your browsers and of most apps passes through Dhaal first. It compares each request with almost 900,000 filter rules, right on your PC, and stops the bad ones before they leave. With your permission, it also cuts out the ads that hide *inside* pages and videos.
 
-**The counter is honest.** Each block is counted once, at the moment it happens. Ads that are only hidden from view are not counted. The data and time saved are **estimates**, and the app says so: a blocked ad never arrives, so nobody can weigh it. Dhaal uses the average size of the ads that seven large websites really sent (measured in December 2026, rounded down), 0.05 seconds for each blocked file in a browser, and 5 seconds for an ad inside a YouTube video.
+**The counter is honest.** Each block is counted once, at the moment it happens. Ads that are only hidden from view are not counted. The data and time saved are **estimates**, and the app says so: a blocked ad never arrives, so nobody can weigh it.
 
 ## 📥 Install in one minute
 
@@ -178,7 +179,6 @@ Good to know:
 
 - On **Xfce** (Kali's usual desktop), i3, Sway and others without a proxy setting of their own, sign out and in again once. Firefox is covered at once; Chrome and its relatives see the shield only after that.
 - DNS can only block a whole server. Ads inside pages and on YouTube need the browser to go through the shield, with the certificate.
-- If `systemd-resolved` is set to encrypted DNS only, `dhaal dns on` refuses, because it would make your DNS less private.
 - The icon by the clock needs a library for app indicators; on GNOME it also needs an extension. Without it, open Dhaal from the menu.
 
 ## 🔒 Is it safe?
@@ -191,12 +191,16 @@ A fair question, because an ad blocker for the whole PC sits in a sensitive plac
   1. a built-in list of more than 300 names, the banks of Bangladesh I could find among them, and the sites you add yourself
   2. names that say what they are, such as `…bank.com`, `pay.…` or `….gov.bd`
   3. the site's own certificate: if it was given to a bank, Dhaal hangs up before it asks for anything, and your browser goes there by itself
-  4. Dhaal's certificate is **not valid** for the listed names. Even if somebody stole its key, Windows would turn it down there
+  4. Dhaal's certificate is **not valid** for the listed money and government sites. Even if somebody stole its key, Windows or your browser would turn it down there
+
+  Sign-in, password and health sites have only the first three. [SECURITY](SECURITY.md) says more about that.
 
   A small bank that slips through all of this can still be opened like any other site. If you want to be completely sure about yours, add it in **Settings → Sites that are never opened**.
 - **The certificate can vouch for websites only**, not for programs or mail.
 - **An update is installed only if it carries the signature of Dhaal's own key.**
 - **You don't have to take my word for it.** The whole source code is here. Start with [sensitive.rs](src/sensitive.rs) (what is never opened), [ca.rs](src/ca.rs) (the certificate) and [proxy.rs](src/proxy.rs) (what happens to your traffic).
+
+What is saved, for how long, and when Dhaal goes online: [PRIVACY](PRIVACY.md).
 
 ## 🧪 What it cannot do...
 
@@ -204,7 +208,7 @@ A fair question, because an ad blocker for the whole PC sits in a sensitive plac
 - Apps that ignore the Windows proxy setting, and some Microsoft Store apps, are outside the shield. On Linux, `dhaal dns on` covers such apps too.
 - On sites that check for robots (Cloudflare and similar), some ads inside the page may stay.
 - **It does not replace an antivirus.** Dhaal stops known dangerous servers and some tricks on the way in. It does not look into the files on your PC, and it does not see programs that go around the Windows proxy setting. Keep Windows Security on.
-- It was tested on **one Windows 11 PC with the Brave browser**. Windows 10, Chrome, Edge and Firefox are not tested yet. If something does not work, [tell me](../../issues/new).
+- If something does not work, [tell me](../../issues/new).
 
 Dhaal is given as it is, without any guarantee.
 
@@ -263,7 +267,7 @@ An idea, a problem, a question about an update? Write to **mr.sabit.hosen.sami@p
 | [ui](ui) | **The window**: pages, themes, the turning flower |
 | [inject](inject) | The small script that hides ads inside pages |
 | [installer](installer) | The setup program for Windows |
-| [linux](linux) | The packages for Linux, and the script that tries them on every distribution |
-| [release.ps1](release.ps1) | Builds, signs and publishes a new version |
+| [linux](linux) | The packages for Linux |
+| [PRIVACY.md](PRIVACY.md) | What is saved, and when Dhaal goes online |
 | [CREDITS.md](CREDITS.md) | The projects behind it |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |

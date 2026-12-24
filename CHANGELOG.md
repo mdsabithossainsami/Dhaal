@@ -1,10 +1,8 @@
 # What changed
 
-Version numbers now tell the date: `26.12.24.4` is the 4th edition, of 24 December 2026.
+## 26.12.5
 
-## Linux, first edition (26.12.24.4)
-
-Dhaal now runs on Linux: Ubuntu, Kali, Debian, Mint, Fedora, openSUSE, Arch and others, on ordinary PCs and on ARM. It has the same shield and window as on Windows, and on top of that:
+**Dhaal now runs on Linux too:** Ubuntu, Kali, Debian, Mint, Fedora, openSUSE, Arch and others, on ordinary PCs and on ARM. It has the same shield and window as on Windows, and more:
 
 - **Covers programs that ignore the proxy**, through DNS: terminal tools, games, Snap and Flatpak apps
 - **Covers the home network**: phones and TVs can use the computer as their DNS server
@@ -13,7 +11,9 @@ Dhaal now runs on Linux: Ubuntu, Kali, Debian, Mint, Fedora, openSUSE, Arch and 
 - **Commands for the terminal**, such as `dhaal status`, `dhaal pause 15m`, `dhaal allow example.com` and `dhaal doctor`
 - **Puts everything back** when it stops, crashes or is removed
 
-**On Windows:** Firefox could miss the shield, because Dhaal refused to hand it the proxy script. And after a blocked request it tried again several times and then went around the shield. Both are fixed, and every block in Firefox counts once.
+**Fixed, on Windows as well**
+
+- **Firefox** could miss the shield, or go around it after something was blocked. Now it is covered like every other browser, and each block counts once
 
 ## 26.12.24.4
 

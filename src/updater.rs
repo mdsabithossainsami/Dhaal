@@ -24,22 +24,24 @@ fn setup_name() -> Option<String> {
 /// Can a new version be put in place without asking anybody?
 pub fn silent() -> bool { cfg!(windows) || std::env::var_os("APPIMAGE").is_some() }
 
+/// This copy's place in the row of releases: the tag it was published under.
+pub const NUMBER: &str = env!("DHAAL_NUMBER");
+
 /// The public half of the release key; `sign` makes the other half.
 const KEY: &str = include_str!("../update-key.pub");
 
 #[derive(Default, Clone, Serialize)]
-pub struct State { pub checking: bool, pub checked: u64, pub version: Option<String>, pub notes: String, pub ready: bool, pub error: Option<String> }
+pub struct State { pub checking: bool, pub checked: u64, /** As people know it. */ pub version: Option<String>, /** As it is signed. */ #[serde(skip)] pub number: Option<String>, pub notes: String, pub ready: bool, pub error: Option<String> }
 
 #[derive(Default)]
 pub struct Updater { pub state: Mutex<State>, busy: tokio::sync::Mutex<()> }
 
 #[derive(Deserialize)]
-struct Release { tag_name: String, #[serde(default)] body: Option<String>, assets: Vec<Asset> }
+struct Release { tag_name: String, #[serde(default)] name: Option<String>, #[serde(default)] body: Option<String>, assets: Vec<Asset> }
 #[derive(Deserialize)]
 struct Asset { name: String, browser_download_url: String }
 
-/// Year, month, day and edition. The tag on GitHub leaves the edition out, because Dhaal 0.2.0 knows only versions of three
-/// numbers; a second release on the same day carries it.
+/// Three numbers, or four as 26.12.24.4 had. Dhaal 0.2.0 understands only three, so a tag on GitHub has no more.
 fn numbers(v: &str) -> Option<[u32; 4]> {
     let mut p = v.trim_start_matches('v').split('.').map(|n| n.parse().ok());
     let out = [p.next()??, p.next()??, p.next()??, p.next().unwrap_or(Some(0))?];
@@ -47,7 +49,10 @@ fn numbers(v: &str) -> Option<[u32; 4]> {
 }
 pub fn newer(there: &str, here: &str) -> bool { matches!((numbers(there), numbers(here)), (Some(a), Some(b)) if a > b) }
 
-/// What is signed: the version belongs to it, so an old release cannot be passed off as a new one.
+/// The version in a release's title, "Dhaal 26.12.5". Without one, its number has to do.
+fn shown(title: Option<&str>, number: &str) -> String { title.and_then(|t| t.trim().strip_prefix("Dhaal ")).filter(|v| numbers(v).is_some()).unwrap_or(number).to_string() }
+
+/// What is signed: the number belongs to it, so an old release cannot be passed off as a new one.
 pub fn statement(version: &str, file: &[u8]) -> String {
     let hash: String = digest::digest(&digest::SHA256, file).as_ref().iter().map(|b| format!("{b:02x}")).collect();
     format!("dhaal {} {hash}", version.trim_start_matches('v'))
@@ -89,17 +94,17 @@ impl Updater {
             *self.state.lock() = State { checking: true, ..Default::default() };
             return Ok(());
         }
-        let version = r.tag_name.trim_start_matches('v').to_string();
+        let number = r.tag_name.trim_start_matches('v').to_string();
         {
             let mut s = self.state.lock();
-            if s.ready && s.version.as_ref() == Some(&version) { return Ok(()); }
-            (s.version, s.notes, s.ready) = (Some(version.clone()), r.body.unwrap_or_default().chars().take(4000).collect(), false);
+            if s.ready && s.number.as_ref() == Some(&number) { return Ok(()); }
+            (s.version, s.number, s.notes, s.ready) = (Some(shown(r.name.as_deref(), &number)), Some(number.clone()), r.body.unwrap_or_default().chars().take(4000).collect(), false);
         }
         let Some(name) = name.filter(|_| fetch) else { return Ok(()) };
         let url = |n: &str| r.assets.iter().find(|a| a.name == n).map(|a| a.browser_download_url.clone()).with_context(|| format!("the release has no {n}"));
         let sig = String::from_utf8(net.get(&url(&format!("{name}.sig"))?).await?.to_vec())?;
         let setup = net.get_within(&url(&name)?, Duration::from_secs(1200)).await?;
-        verify(KEY, &version, &setup, &sig)?;
+        verify(KEY, &number, &setup, &sig)?;
         let file = Self::file(dir);
         // Nothing else may lie next to a program that is about to run.
         let _ = fs::remove_dir_all(file.parent().unwrap());
@@ -125,7 +130,7 @@ impl Updater {
     /// Packages belong to the system, so its own tools install them, and an administrator has to agree.
     #[cfg(target_os = "linux")]
     pub fn place(&self, dir: &Path) -> Result<()> {
-        let version = { let mut s = self.state.lock(); if !std::mem::take(&mut s.ready) { bail!("no update is ready"); } s.version.clone().unwrap_or_default() };
+        let version = { let mut s = self.state.lock(); if !std::mem::take(&mut s.ready) { bail!("no update is ready"); } s.number.clone().unwrap_or_default() };
         let file = Self::file(dir);
         let sig = fs::read_to_string(Self::signature(&file))?;
         if let Some(me) = std::env::var_os("APPIMAGE") {
@@ -149,7 +154,7 @@ impl Updater {
     #[cfg(windows)]
     pub fn install(&self, dir: &Path, show: bool) -> Result<()> {
         // Whatever comes of it: a file that does not work is fetched anew instead of being tried again and again.
-        let version = { let mut s = self.state.lock(); if !std::mem::take(&mut s.ready) { bail!("no update is ready"); } s.version.clone().unwrap_or_default() };
+        let version = { let mut s = self.state.lock(); if !std::mem::take(&mut s.ready) { bail!("no update is ready"); } s.number.clone().unwrap_or_default() };
         let file = Self::file(dir);
         // The file waited on the disk; look again that it is still the one that was signed. While this handle is open
         // nobody can put another one in its place.
@@ -197,9 +202,11 @@ mod tests {
     #[test]
     fn versions() {
         assert!(newer("v0.10.0", "0.9.9") && newer("1.0.0", "0.99.99"));
-        for here in ["0.2.0", "0.4.0"] { assert!(newer("v26.12.24", here)); }
+        // Every copy out there has to see this release as a newer one.
+        for here in ["0.2.0", "0.4.0", "26.12.24.4"] { assert!(newer(NUMBER, here)); }
         // Its own release is not an update, or it would install itself for ever.
-        assert!(!newer("v26.12.24", env!("DHAAL_VERSION")) && !newer("v26.12.24.4", "26.12.24.4"));
+        assert!(!newer(&format!("v{NUMBER}"), NUMBER) && !newer("v26.12.24", NUMBER) && NUMBER.split('.').count() == 3);
+        assert_eq!((shown(Some("Dhaal 26.12.5"), "26.12.25"), shown(Some("Something else"), "26.12.25"), shown(None, "1.2.3")), ("26.12.5".into(), "26.12.25".into(), "1.2.3".into()));
         assert!(newer("v26.12.24.5", "26.12.24.4") && newer("v26.12.25", "26.12.24.9") && newer("v27.1.1", "26.12.24.4"));
         for v in ["0.2.0", "v0.1.9", "nightly", "1.2", "1.2.3.4.5", "1.2.3.x", ""] { assert!(!newer(v, "0.2.0"), "{v}"); }
     }
@@ -211,7 +218,7 @@ mod tests {
         fs::create_dir_all(f.parent().unwrap()).unwrap();
         fs::write(&f, "not a setup").unwrap();
         fs::write(Updater::signature(&f), BASE64_STANDARD.encode([0; 64])).unwrap();
-        *u.state.lock() = State { ready: true, version: Some("9.9.9".into()), ..Default::default() };
+        *u.state.lock() = State { ready: true, number: Some("9.9.9".into()), ..Default::default() };
         #[cfg(windows)]
         {
             assert!(u.install(&dir, false).unwrap_err().to_string().contains("not signed"));
