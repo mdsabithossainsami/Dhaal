@@ -1,6 +1,6 @@
 //! Everything the proxy and the window share.
 
-use crate::{ca::Ca, hidden::Hidden, lists::{self, ListDef, LISTS}, net::Net, procs::{App, Procs}, scriptlets, sensitive, settings::{write_safely, AppMode, Settings}, shield::Shield, stats::{now, Stats}};
+use crate::{ca::Ca, hidden::Hidden, lists::{self, Kind, ListDef, LISTS}, net::Net, procs::{App, Procs}, scriptlets, sensitive, settings::{write_safely, AppMode, Settings}, shield::Shield, stats::{now, Stats}};
 use adblock::resources::Resource;
 use anyhow::{bail, Context, Result};
 use parking_lot::{Mutex, RwLock};
@@ -35,11 +35,18 @@ pub struct Core {
     resent: Mutex<HashMap<u64, Vec<Instant>>>,
     key: RandomState,
     updating: tokio::sync::Mutex<()>,
+    /// Only names of servers are judged here, never pages: then the lists for pages are not needed.
+    names_only: bool,
 }
 
 impl Core {
-    pub fn new(dir: &Path) -> Result<Self> {
+    pub fn new(dir: &Path) -> Result<Self> { Self::make(dir, false) }
+    pub fn for_names(dir: &Path) -> Result<Self> { Self::make(dir, true) }
+
+    fn make(dir: &Path, names_only: bool) -> Result<Self> {
         fs::create_dir_all(dir.join("lists"))?;
+        #[cfg(unix)]
+        fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         let me = Self {
             ca: RwLock::new(Arc::new(Ca::load_or_create(dir)?)),
             stats: Stats::open(dir)?,
@@ -57,6 +64,7 @@ impl Core {
             resent: Default::default(),
             key: RandomState::new(),
             updating: Default::default(),
+            names_only,
             dir: dir.into(),
         };
         me.tell_stats(&me.settings.read());
@@ -183,7 +191,7 @@ impl Core {
 
     fn list_file(&self, l: &ListDef) -> PathBuf { self.dir.join("lists").join(format!("{}.txt", l.id)) }
 
-    fn wanted(&self) -> Vec<&'static ListDef> { let s = self.settings.read(); LISTS.iter().filter(|l| s.list_on(l)).collect() }
+    fn wanted(&self) -> Vec<&'static ListDef> { let s = self.settings.read(); LISTS.iter().filter(|l| s.list_on(l) && !(self.names_only && l.kind == Kind::Rules)).collect() }
 
     fn resources(&self) -> Vec<Resource> {
         fs::read_to_string(self.dir.join("resources.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
@@ -200,13 +208,13 @@ impl Core {
             oldest = oldest.min(age);
             texts.push((l, String::from_utf8_lossy(&t).into_owned()));
         }
-        if texts.is_empty() { return; }
         let custom = self.settings.read().custom_rules.clone();
+        if texts.is_empty() && !(self.names_only) { return; }
         let s = Shield::build(&texts, &custom, self.resources());
         let mut st = self.lists.lock();
         st.rules = s.rules;
-        st.updated = oldest;
-        st.ready = true;
+        st.updated = if oldest == u64::MAX { 0 } else { oldest };
+        st.ready = !texts.is_empty();
         *self.net.guard.shield.write() = Arc::new(s);
     }
 
@@ -227,7 +235,7 @@ impl Core {
     pub async fn update_lists(self: &Arc<Self>, force: bool) -> Result<()> {
         let _one_at_a_time = self.updating.lock().await;
         let todo: Vec<_> = self.wanted().into_iter().filter(|l| force || self.stale(l)).collect();
-        if todo.is_empty() && self.lists.lock().ready && self.dir.join("resources.json").exists() { return Ok(()); }
+        if todo.is_empty() && self.lists.lock().ready && (self.names_only || self.dir.join("resources.json").exists()) { return Ok(()); }
         self.lists.lock().updating = true;
         let mut jobs = tokio::task::JoinSet::new();
         for l in todo {
@@ -238,7 +246,7 @@ impl Core {
         while let Some(r) = jobs.join_next().await {
             if let Ok(Err(e)) = r { errors.push(format!("{e:#}")); }
         }
-        if let Err(e) = self.update_scriptlets().await { errors.push(format!("scriptlets: {e:#}")); }
+        if self.names_only {} else if let Err(e) = self.update_scriptlets().await { errors.push(format!("scriptlets: {e:#}")); }
         let me = self.clone();
         let built = tokio::task::spawn_blocking(move || me.load_lists()).await;
         let mut st = self.lists.lock();

@@ -36,7 +36,7 @@
 }
 
 * { box-sizing: border-box; }
-html { font: 400 15px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+html { font: 400 15px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif, "Nirmala UI", Anek; font-variant-numeric: tabular-nums; }
 html[lang=bn] { font: 400 16px/1.5 Anek, "Nirmala UI", sans-serif; }
 body { margin: 0; height: 100vh; display: grid; grid-template-columns: 232px 1fr; color: var(--ink); overflow: hidden; user-select: none; background: var(--solid); }
 #sky { position: fixed; inset: 0; background: var(--sky); z-index: -1; }
@@ -45,7 +45,7 @@ button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 [hidden] { display: none !important; }
 h1, h2, h3, p { margin: 0; }
-h1, h2, .num0 { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+h1, h2, .num0 { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif, "Nirmala UI", Anek; }
 html[lang=bn] :is(h1, h2, .num0) { font-family: Anek, sans-serif; }
 h1 { font-size: 1.75rem; font-weight: 650; line-height: 1.2; letter-spacing: -.012em; }
 h2 { font-size: 1.0625rem; font-weight: 600; }
@@ -58,7 +58,7 @@ h2 { font-size: 1.0625rem; font-weight: 600; }
 
 /* side menu */
 nav { margin: 14px 0 14px 14px; border-radius: 24px; padding: 20px 12px 16px; display: flex; flex-direction: column; gap: 3px; overflow-y: auto; }
-.brand { display: flex; align-items: center; gap: 11px; padding: 0 8px 20px; font: 700 1.4rem/1 "Segoe UI Variable Display", "Segoe UI", Anek, sans-serif; letter-spacing: -.01em; }
+.brand { display: flex; align-items: center; gap: 11px; padding: 0 8px 20px; font: 700 1.4rem/1 "Segoe UI Variable Display", "Segoe UI", system-ui, Anek, sans-serif; letter-spacing: -.01em; }
 .brand svg { width: 38px; height: 38px; flex: none; }
 .mark { position: relative; flex: none; } .mark svg { position: absolute; inset: 0; width: 100%; height: 100%; } .mark svg:first-child { filter: drop-shadow(0 14px 22px #0007); }
 .mark svg:last-child { will-change: transform; } .mark.up svg:last-child { animation: spin 14s linear infinite; } .stage .mark.up svg:last-child { animation: none; }
@@ -227,7 +227,7 @@ dialog[open]:not(#drawer) { animation: pop .24s cubic-bezier(.2,.9,.25,1.05); }
 /* the three numbers on top */
 .stats .head { margin-bottom: 14px; } .stats h2 { font-size: .8125rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--ink2); }
 .trio { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px 32px; padding-right: 4%; }
-.trio b { display: block; font: 650 2.25rem/1.15 "Segoe UI Variable Display", "Segoe UI", Anek, sans-serif; letter-spacing: -.015em; white-space: nowrap; } .trio b small { font-size: .62em; margin-left: .32em; letter-spacing: 0; }
+.trio b { display: block; font: 650 2.25rem/1.15 "Segoe UI Variable Display", "Segoe UI", system-ui, Anek, sans-serif; letter-spacing: -.015em; white-space: nowrap; } .trio b small { font-size: .62em; margin-left: .32em; letter-spacing: 0; }
 .trio span { display: block; margin-top: 3px; }
 #total { color: var(--stat1); } #data { color: var(--stat2); }
 .gap { margin-top: 14px; }

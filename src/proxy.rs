@@ -499,6 +499,13 @@ async fn forward(c: Conn, mut req: Request<Incoming>, send_url: String, url: Str
                 let r = by_yourself(&c, &url);
                 return if ws { status(StatusCode::MISDIRECTED_REQUEST) } else { r };
             }
+            // Many sites forget to send a certificate from the middle of the chain. Browsers know how to get it, and Windows does;
+            // here nobody does, so the browser goes there by itself and decides.
+            #[cfg(target_os = "linux")]
+            if c.scheme == "https" && !ws && crate::net::unknown_issuer(&e) {
+                c.core.go_direct(&host, 86_400);
+                return by_yourself(&c, &url);
+            }
             if let Some(r) = Refused::of(&e) {
                 c.core.stats.cut(&c.app, &host, Category::Malware, &r.to_string(), r.list(), &site);
                 return if k == "document" { warning(&c.core, &host, &url, &r.into()) } else { status(StatusCode::FORBIDDEN) };

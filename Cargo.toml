@@ -3,7 +3,7 @@ name = "dhaal"
 # year.month.day+edition, shown as 26.12.24.4. Cargo allows only three numbers before the plus.
 version = "26.12.24+4"
 edition = "2021"
-description = "Dhaal - system-wide ad and tracker shield for Windows"
+description = "Dhaal - system-wide ad and tracker shield for Windows and Linux"
 
 [lib]
 name = "dhaal"
@@ -17,6 +17,11 @@ required-features = ["app"]
 [[bin]]
 name = "headless"
 path = "src/bin/headless.rs"
+
+# The `dhaal` command on Linux. It is a program of its own, because servers have no window and none of its libraries.
+[[bin]]
+name = "dhaal-cli"
+path = "src/bin/dhaal-cli.rs"
 
 [[bin]]
 name = "sign"
@@ -55,14 +60,19 @@ time = { version = "0.3", features = ["local-offset"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync", "signal", "fs"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 tauri = { version = "2", features = ["tray-icon", "custom-protocol", "image-png"], optional = true }
-tauri-plugin-single-instance = { version = "2", optional = true }
 rustls-platform-verifier = "0.7"
 tower-service = "0.3"
 url = "2"
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinInet", "Win32_Networking_WinSock", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 x509-parser = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-single-instance = { version = "2", optional = true }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinInet", "Win32_Networking_WinSock", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+tokio = { version = "1", features = ["process"] }
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true }

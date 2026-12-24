@@ -1,0 +1,127 @@
+# Builds Dhaal for Linux, and tries the packages on the distributions they are for.
+# Nothing is published from here: packages for a release are signed by hand with a key that is not on GitHub.
+name: Linux
+on:
+  push:
+    branches: [main, linux]
+    paths-ignore: ['**.md', 'images/**', 'installer/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-22.04 }
+          - { arch: aarch64, os: ubuntu-22.04-arm }
+    # The oldest system that has the window's library; what is built here runs on newer ones too.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends build-essential cmake clang pkg-config musl-tools rpm zstd libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libnss3-tools dbus-x11 patchelf squashfs-tools gsettings-desktop-schemas dconf-gsettings-backend
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustup target add ${{ matrix.arch }}-unknown-linux-musl
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Tests
+        run: |
+          cargo test --locked --features app --lib --bin dhaal --bin dhaal-cli
+          dbus-run-session -- cargo test --locked --features app --lib proxy_comes_back -- --ignored
+          cargo clippy --locked --features app --lib --bins
+      - name: Programs
+        run: |
+          cargo build --locked --release --target ${{ matrix.arch }}-unknown-linux-musl --bin dhaal-cli
+          cargo build --locked --release --features app --bin dhaal
+      - name: Packages
+        run: |
+          cli=target/${{ matrix.arch }}-unknown-linux-musl/release/dhaal-cli
+          linux/package.sh ${{ matrix.arch }} dist $cli target/release/dhaal
+          linux/package.sh ${{ matrix.arch }} dist $cli
+          linux/appimage.sh ${{ matrix.arch }} dist $cli target/release/dhaal
+      - uses: actions/upload-artifact@v4
+        with: { name: 'packages-${{ matrix.arch }}', path: dist/, if-no-files-found: error }
+
+  # Whole machines with systemd, where the name service can be tried too.
+  machine:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, arch: x86_64 }
+          - { os: ubuntu-24.04, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: 'packages-${{ matrix.arch }}', path: dist }
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ./dist/Dhaal-linux-${{ matrix.arch }}.deb xvfb xauth imagemagick dbus dbus-x11 dnsutils gsettings-desktop-schemas dconf-gsettings-backend libayatana-appindicator3-1
+          SHOT=$PWD/window.png linux/test.sh
+      - name: Removing it leaves nothing behind
+        run: |
+          dhaal dns on && dhaal cert install && sudo apt-get remove -yq dhaal
+          ! systemctl is-active -q dhaal-dns; getent hosts github.com; ! certutil -L -d sql:$HOME/.pki/nssdb | grep Dhaal
+      - name: Without installing
+        run: |
+          chmod +x dist/*.AppImage; rm -rf ~/.local/share/dhaal ~/.cache/dhaal*
+          linux/test-appimage.sh dist/Dhaal-linux-${{ matrix.arch }}.AppImage
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'window-${{ matrix.os }}', path: '*.png' }
+
+  distro:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'debian:12', kind: deb }
+          - { image: 'debian:13', kind: deb }
+          - { image: 'kalilinux/kali-rolling', kind: deb }
+          - { image: 'linuxmintd/mint22-amd64', kind: deb }
+          - { image: 'fedora:latest', kind: rpm }
+          - { image: 'opensuse/tumbleweed', kind: rpm }
+          - { image: 'archlinux:latest', kind: arch }
+          - { image: 'rockylinux:9', kind: rpm-server }
+          - { image: 'ubuntu:20.04', kind: deb-server }
+          - { image: 'alpine:latest', kind: tar }
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: packages-x86_64, path: dist }
+      - run: docker run --rm -v "$PWD:/src:ro" -e KIND=${{ matrix.kind }} ${{ matrix.image }} sh /src/linux/test-distro.sh
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - run: cargo test --locked --features app --lib --bin dhaal

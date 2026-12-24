@@ -5,12 +5,12 @@ const KINDS = ['tracker', 'ad', 'annoyance', 'malware'];
 const FIELD = { tracker: 'trackers', ad: 'ads', annoyance: 'annoyances', malware: 'malware' };
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-let S = null, page = 'home', range = 'today', table = false, query = '', lastSeq = 0, feed = [], frozen = false, lastChart = '', theStage = null, later = false, laterCert = false;
+let S = null, page = 'home', range = 'today', table = false, query = '', lastSeq = 0, feed = [], frozen = false, lastChart = '', theStage = null, later = false, laterCert = false, laterIn = false;
 
 // ---- words, numbers, elements
 const bn = () => !!S && S.lang === 'bn';
 const loc = () => bn() ? 'bn-BD' : 'en-US';
-const t = (k, ...a) => WORDS[k][bn() ? 1 : 0].replace(/\{(\d)\}/g, (_, i) => a[i]);
+const t = (k, ...a) => (S && S.linux && LINUX[k] || WORDS[k])[bn() ? 1 : 0].replace(/\{(\d)\}/g, (_, i) => a[i]);
 const n = x => Number(x).toLocaleString(loc());
 const caught = r => r.ads + r.trackers + r.malware + r.annoyances;
 
@@ -199,8 +199,9 @@ function go(p) { page = p; query = ''; lastChart = ''; menu(); const m = $('main
 /// Lines on top of every page: things that wait for the user.
 function alerts() {
   const power = S.onboarded && !(S.https && S.trusted) && !later, u = S.update.ready ? S.update.version : null;
-  keep($('alerts'), JSON.stringify([power, u, S.renew, S.lang]), () => [
+  keep($('alerts'), JSON.stringify([power, u, S.renew, S.lang, S.linux && S.linux.session && !laterIn]), () => [
     power && h('section.glass.alert.power', { role: 'status' }, h('div', {}, h('h2', {}, t('power')), h('p', {}, t('power_sub'))), h('button.btn', { onclick: () => { later = true; alerts(); } }, t('later')), h('button.btn.main', { onclick: permit }, t('ok'))),
+    S.linux && S.linux.session && !laterIn && h('section.glass.alert', { role: 'status' }, h('div', {}, h('h2', {}, t('lx_in')), h('p', {}, t('lx_in_sub'))), h('button.btn', { onclick: () => { laterIn = true; alerts(); } }, t('ok_seen'))),
     S.renew && !laterCert && h('section.glass.alert', { role: 'status' }, h('div', {}, h('h2', {}, t('renew')), h('p', {}, t('renew_sub'))), h('button.btn', { onclick: () => { laterCert = true; $('alerts').dataset.key = ''; alerts(); } }, t('later')), h('button.btn.main', { onclick: renew }, t('renew_go'))),
     u && h('section.glass.alert', { role: 'status' }, h('div', {}, h('h2', {}, t('up_ready', u)), h('p', {}, t('up_ready_sub'))), h('button.btn.main', { onclick: installUpdate }, t('up_install'))),
   ].filter(Boolean));
@@ -490,6 +491,15 @@ function sites(title, sub, list, key, ...more) {
     list.length ? h('div.chips', {}, list.map(x => h('span.chip', {}, x, h('button', { 'aria-label': `${t('remove')} ${x}`, onclick: () => set(key, [x, false]).then(() => draw(true)) }, '×')))) : null, ...more);
 }
 
+/// Linux: the switches that need an administrator. The system asks for the password.
+let covering = false;
+async function cover(what, on) {
+  if (covering) return draw(true);
+  covering = true;
+  try { await call('cover', { what, on }); toast(t('saved')); } catch (e) { toast(t('failed', e)); } finally { covering = false; }
+  await refresh(); alerts(); draw(true);
+}
+
 async function update() { S.lists.updating = true; menu(); draw(true); try { await call('update'); } catch (e) { toast(t('failed', e)); } await refresh(); menu(); draw(true); }
 
 function filters(fresh) {
@@ -518,7 +528,11 @@ function settings(fresh) {
       opt(t('deep_all'), t('deep_all_sub'), sw(S.deep_all, t('deep_all'), v => set('deep_all', v), !full)),
       opt(t('gpc'), t('gpc_sub'), sw(S.gpc, t('gpc'), v => set('gpc', v))),
       opt(t('autostart'), t('autostart_sub'), sw(S.autostart, t('autostart'), v => set('autostart', v))),
-      opt(t('auto_up'), t('auto_up_sub'), sw(S.auto_update, t('auto_up'), v => set('auto_update', v)))),
+      opt(t('auto_up'), t(S.silent ? 'auto_up_sub' : 'auto_up_ask'), sw(S.auto_update, t('auto_up'), v => set('auto_update', v)))),
+    S.linux ? h('section.card', {}, h('h2', {}, t('lx')), h('p.dim', {}, t('lx_sub')),
+      opt(t('lx_dns'), t(S.linux.can ? 'lx_dns_sub' : 'lx_no'), sw(S.linux.dns, t('lx_dns'), v => cover('dns', v), !S.linux.can)),
+      opt(t('lx_lan'), S.linux.lan ? t('lx_lan_on', S.linux.at || '?') : t('lx_lan_sub'), sw(S.linux.lan, t('lx_lan'), v => cover('lan', v), !S.linux.can)),
+      full ? opt(t('lx_pc'), t('lx_pc_sub'), sw(S.linux.pc, t('lx_pc'), v => cover('pc', v))) : null) : null,
     sites(t('sealed'), t('sealed_sub'), S.sealed, 'seal'),
     sites(t('hidden'), t('hidden_sub'), S.hidden, 'hide', h('div.after', {},
       opt(t('hide_adult'), t('hide_adult_sub'), sw(S.hide_adult, t('hide_adult'), v => set('hide_adult', v))),

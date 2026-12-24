@@ -89,6 +89,8 @@ impl Saved {
             "image" => 3_000,
             "subdocument" => 3_500,
             "ping" => 250,
+            // Only the name was asked for; nobody knows what would have come.
+            "name" => 0,
             // Too few of these were measured, so they count as the small ones do.
             _ => 1_500,
         };
@@ -112,9 +114,23 @@ pub fn website(host: &str) -> &str {
     addr::parse_domain_name(host).ok().and_then(|d| d.root()).unwrap_or(host)
 }
 
+/// How far this PC's clock is ahead of UTC, in seconds.
+#[cfg(windows)]
+fn offset(_: u64) -> i64 { time::UtcOffset::current_local_offset().map_or(0, |o| o.whole_seconds() as i64) }
+/// The `time` crate does not answer this on Linux in a program with several threads: another one could be changing the
+/// environment meanwhile. This one never does.
+#[cfg(target_os = "linux")]
+fn offset(t: u64) -> i64 {
+    let (t, mut out) = (t.min(u32::MAX as u64) as _, unsafe { std::mem::zeroed::<libc::tm>() });
+    if unsafe { libc::localtime_r(&t, &mut out) }.is_null() { 0 } else { out.tm_gmtoff }
+}
+
+/// The start of today.
+pub fn today() -> u64 { local_day(now()) }
+
 /// Midnight of the day `t` falls on, by this PC's clock.
 fn local_day(t: u64) -> u64 {
-    let off = time::UtcOffset::current_local_offset().map_or(0, |o| o.whole_seconds() as i64);
+    let off = offset(t);
     ((t as i64 + off).div_euclid(86_400) * 86_400 - off).max(0) as u64
 }
 
@@ -194,10 +210,19 @@ impl Stats {
         self.note(app, host, category, true, rule, list, site, 0, if video { Saved::video() } else { Saved::default() });
     }
 
+    /// A catch of the name service, told in its own words (see `Event`).
+    #[cfg(target_os = "linux")]
+    pub fn relay(&self, e: &serde_json::Value) {
+        let t = |k: &str| e[k].as_str().unwrap_or("");
+        let Some(kind) = Category::named(t("category")) else { return };
+        let app = App { id: t("app").into(), name: t("app_name").into(), path: String::new(), browser: false };
+        self.hit(&app, t("host"), "name", kind, e["blocked"] == true, t("rule"), t("list"), "");
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn note(&self, app: &App, host: &str, category: Category, blocked: bool, rule: &str, list: &str, site: &str, requests: u64, saved: Saved) {
         let t = now();
-        let hidden = { let h = self.hidden.read(); h.covers(host) || h.covers(site) };
+        let hidden = host.is_empty() || { let h = self.hidden.read(); h.covers(host) || h.covers(site) };
         {
             let mut p = self.pending.lock();
             p.apps.entry(app.id.clone()).or_insert_with(|| (app.name.clone(), app.path.clone()));

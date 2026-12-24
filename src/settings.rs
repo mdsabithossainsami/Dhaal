@@ -52,7 +52,12 @@ pub struct Settings {
 pub fn write_safely(file: &Path, data: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     let tmp = file.with_extension("tmp");
-    let mut f = std::fs::File::create(&tmp)?;
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create(true).truncate(true);
+    // Keys, settings and history are nobody else's business.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+    let mut f = how.open(&tmp)?;
     f.write_all(data)?;
     f.sync_all()?;
     drop(f);

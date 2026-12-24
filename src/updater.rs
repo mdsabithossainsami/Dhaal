@@ -12,7 +12,18 @@ use std::{fs, path::{Path, PathBuf}, time::Duration};
 
 pub const PAGE: &str = "https://github.com/mdsabithossainsami/Dhaal";
 const LATEST: &str = "https://api.github.com/repos/mdsabithossainsami/Dhaal/releases/latest";
-const SETUP: &str = "Dhaal-Setup.exe";
+#[cfg(windows)]
+fn setup_name() -> Option<String> { Some("Dhaal-Setup.exe".into()) }
+/// The file on GitHub that this copy came from. A package says so itself; one built from source has none.
+#[cfg(target_os = "linux")]
+fn setup_name() -> Option<String> {
+    if std::env::var_os("APPIMAGE").is_some() { return Some(format!("Dhaal-linux-{}.AppImage", std::env::consts::ARCH)); }
+    let n = fs::read_to_string("/usr/lib/dhaal/package").ok()?.trim().to_string();
+    (n.starts_with("Dhaal-") && !n.contains('/')).then_some(n)
+}
+/// Can a new version be put in place without asking anybody?
+pub fn silent() -> bool { cfg!(windows) || std::env::var_os("APPIMAGE").is_some() }
+
 /// The public half of the release key; `sign` makes the other half.
 const KEY: &str = include_str!("../update-key.pub");
 
@@ -48,7 +59,8 @@ fn verify(key: &str, version: &str, file: &[u8], sig: &str) -> Result<()> {
 }
 
 impl Updater {
-    fn file(dir: &Path) -> PathBuf { dir.join("update").join(SETUP) }
+    fn file(dir: &Path) -> PathBuf { dir.join("update").join(setup_name().unwrap_or("setup".into())) }
+    fn signature(file: &Path) -> PathBuf { file.with_extension("sig") }
 
     /// Looks for a newer version than `here` and, when `fetch` is set, downloads and checks it.
     pub async fn check(&self, net: &Net, dir: &Path, here: &str, fetch: bool) -> Result<()> {
@@ -69,7 +81,10 @@ impl Updater {
             r => r?,
         };
         let r: Release = serde_json::from_slice(&answer).context("GitHub's answer could not be read")?;
-        if !newer(&r.tag_name, here) {
+        let name = setup_name();
+        // A release may be for other systems only.
+        let for_us = name.as_ref().is_none_or(|n| r.assets.iter().any(|a| a.name == *n));
+        if !newer(&r.tag_name, here) || cfg!(target_os = "linux") && !for_us {
             let _ = fs::remove_dir_all(dir.join("update"));
             *self.state.lock() = State { checking: true, ..Default::default() };
             return Ok(());
@@ -80,23 +95,58 @@ impl Updater {
             if s.ready && s.version.as_ref() == Some(&version) { return Ok(()); }
             (s.version, s.notes, s.ready) = (Some(version.clone()), r.body.unwrap_or_default().chars().take(4000).collect(), false);
         }
-        if !fetch { return Ok(()); }
+        let Some(name) = name.filter(|_| fetch) else { return Ok(()) };
         let url = |n: &str| r.assets.iter().find(|a| a.name == n).map(|a| a.browser_download_url.clone()).with_context(|| format!("the release has no {n}"));
-        let sig = String::from_utf8(net.get(&url(&format!("{SETUP}.sig"))?).await?.to_vec())?;
-        let setup = net.get_within(&url(SETUP)?, Duration::from_secs(1200)).await?;
+        let sig = String::from_utf8(net.get(&url(&format!("{name}.sig"))?).await?.to_vec())?;
+        let setup = net.get_within(&url(&name)?, Duration::from_secs(1200)).await?;
         verify(KEY, &version, &setup, &sig)?;
         let file = Self::file(dir);
         // Nothing else may lie next to a program that is about to run.
         let _ = fs::remove_dir_all(file.parent().unwrap());
         fs::create_dir_all(file.parent().unwrap())?;
         crate::settings::write_safely(&file, &setup)?;
-        crate::settings::write_safely(&file.with_extension("sig"), sig.as_bytes())?;
+        crate::settings::write_safely(&Self::signature(&file), sig.as_bytes())?;
         self.state.lock().ready = true;
+        Ok(())
+    }
+
+    /// Puts the new version in place and starts it; this copy has to end then.
+    #[cfg(target_os = "linux")]
+    pub fn install(&self, dir: &Path, show: bool) -> Result<()> {
+        self.place(dir)?;
+        let mut c = std::process::Command::new(crate::system::program());
+        c.args(["--after", &std::process::id().to_string()]);
+        if !show { c.arg("--hidden"); }
+        c.stdin(std::process::Stdio::null()).spawn()?;
+        Ok(())
+    }
+
+    /// Puts the new version in place. An AppImage is one file, and simply replaced.
+    /// Packages belong to the system, so its own tools install them, and an administrator has to agree.
+    #[cfg(target_os = "linux")]
+    pub fn place(&self, dir: &Path) -> Result<()> {
+        let version = { let mut s = self.state.lock(); if !std::mem::take(&mut s.ready) { bail!("no update is ready"); } s.version.clone().unwrap_or_default() };
+        let file = Self::file(dir);
+        let sig = fs::read_to_string(Self::signature(&file))?;
+        if let Some(me) = std::env::var_os("APPIMAGE") {
+            let data = fs::read(&file)?;
+            verify(KEY, &version, &data, &sig)?;
+            let new = PathBuf::from(&me).with_extension("new");
+            fs::write(&new, &data)?;
+            fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+            fs::rename(new, &me)?;
+        } else {
+            let r = crate::system::run_as_admin(&["install-update", &file.to_string_lossy(), &version, sig.trim()]);
+            // A "no" is no reason to fetch it anew.
+            if r.is_err() { self.state.lock().ready = true; }
+            r?;
+        }
         Ok(())
     }
 
     /// Starts the installer without questions. It stops this copy, replaces it and starts the new one,
     /// with its window when `show` is set.
+    #[cfg(windows)]
     pub fn install(&self, dir: &Path, show: bool) -> Result<()> {
         // Whatever comes of it: a file that does not work is fetched anew instead of being tried again and again.
         let version = { let mut s = self.state.lock(); if !std::mem::take(&mut s.ready) { bail!("no update is ready"); } s.version.clone().unwrap_or_default() };
@@ -107,10 +157,36 @@ impl Updater {
         let mut held = fs::OpenOptions::new().read(true).share_mode(1 /* others may read */).open(&file)?;
         let mut setup = vec![];
         held.read_to_end(&mut setup)?;
-        verify(KEY, &version, &setup, &fs::read_to_string(file.with_extension("sig"))?)?;
+        verify(KEY, &version, &setup, &fs::read_to_string(Self::signature(&file))?)?;
         std::process::Command::new(&file).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", if show { "/SHOW=1" } else { "/SHOW=0" }]).spawn()?;
         Ok(())
     }
+}
+
+/// The administrator's half: looks at the file for itself, because the user's folder is no safe place, and has the system install it.
+#[cfg(target_os = "linux")]
+pub fn install_package(file: &Path, version: &str, sig: &str, here: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let data = fs::read(file)?;
+    verify(KEY, version, &data, sig)?;
+    if !newer(version, here) { bail!("{version} is not newer than {here}"); }
+    let dir = PathBuf::from(format!("/run/dhaal-update-{:x}", rand::random::<u64>()));
+    fs::create_dir(&dir)?;
+    fs::set_permissions(&dir, PermissionsExt::from_mode(0o755))?;
+    let copy = dir.join(file.file_name().context("no file")?);
+    fs::write(&copy, &data)?;
+    fs::set_permissions(&copy, PermissionsExt::from_mode(0o644))?;
+    let end = copy.extension().and_then(|e| e.to_str()).unwrap_or("").to_string();
+    let ways: &[(&str, &[&str])] = match end.as_str() {
+        "deb" => &[("apt-get", &["install", "-y"]), ("dpkg", &["-i"])],
+        "rpm" => &[("dnf", &["install", "-y"]), ("zypper", &["--non-interactive", "install", "--allow-unsigned-rpm"]), ("rpm", &["-U"])],
+        "zst" => &[("pacman", &["-U", "--noconfirm"])],
+        _ => bail!("not a package"),
+    };
+    let (tool, args) = ways.iter().find(|w| crate::system::has(w.0)).context("no tool to install it with")?;
+    let r = std::process::Command::new(tool).args(*args).arg(&copy).env("DEBIAN_FRONTEND", "noninteractive").status();
+    let _ = fs::remove_dir_all(dir);
+    if r?.success() { Ok(()) } else { bail!("{tool} could not install it") }
 }
 
 #[cfg(test)]
@@ -134,10 +210,15 @@ mod tests {
         let (u, f) = (Updater::default(), Updater::file(&dir));
         fs::create_dir_all(f.parent().unwrap()).unwrap();
         fs::write(&f, "not a setup").unwrap();
-        fs::write(f.with_extension("sig"), BASE64_STANDARD.encode([0; 64])).unwrap();
+        fs::write(Updater::signature(&f), BASE64_STANDARD.encode([0; 64])).unwrap();
         *u.state.lock() = State { ready: true, version: Some("9.9.9".into()), ..Default::default() };
-        assert!(u.install(&dir, false).unwrap_err().to_string().contains("not signed"));
-        assert!(u.install(&dir, false).unwrap_err().to_string().contains("no update"));
+        #[cfg(windows)]
+        {
+            assert!(u.install(&dir, false).unwrap_err().to_string().contains("not signed"));
+            assert!(u.install(&dir, false).unwrap_err().to_string().contains("no update"));
+        }
+        #[cfg(target_os = "linux")]
+        assert!(install_package(&f, "9.9.9", &fs::read_to_string(Updater::signature(&f)).unwrap(), "1.0.0").unwrap_err().to_string().contains("not signed"));
         fs::remove_dir_all(dir).unwrap();
     }
 

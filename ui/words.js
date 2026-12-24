@@ -92,4 +92,28 @@ const WORDS = {
   w1: ['One shield for your whole PC', 'পুরো PC-র জন্য একটাই ঢাল'], w1_sub: ['It stops ads and trackers in every browser and app, from one place.', 'সব ব্রাউজার আর অ্যাপের বিজ্ঞাপন ও ট্র্যাকার এক জায়গা থেকেই আটকাবে।'],
   w1_a: ['Everything runs on this PC.', 'সব কাজ এই PC-তেই হয়।'], w1_b: ['The Windows proxy setting will point to Dhaal. Turning Dhaal off puts the old one back.', 'Windows-এর প্রক্সি সেটিং ঢালের দিকে ঘুরবে। ঢাল বন্ধ করলে আগেরটা ফিরে আসে।'], w1_c: ['It lives in the icon by the clock and keeps working when this window is closed.', 'ঢাল ঘড়ির পাশের আইকনে থাকে, এই window বন্ধ করলেও কাজ চলে।'],
   start: ['Turn on Dhaal', 'ঢাল চালু করুন'],
+  // Linux only
+  lx: ['More cover on Linux', 'Linux-এ বাড়তি সুরক্ষা'], lx_sub: ['These ask for your administrator password. Switching them off puts everything back.', 'এগুলো চালু করতে administrator password লাগে। বন্ধ করলে সব আগের মতো হয়ে যায়।'],
+  lx_dns: ['Cover every program (DNS)', 'সব program-এ সুরক্ষা (DNS)'], lx_dns_sub: ['Also blocks ad and tracker servers for programs that ignore the proxy: the terminal, games, Snap and Flatpak apps.', 'যেসব program প্রক্সি মানে না, যেমন terminal, গেম, Snap আর Flatpak অ্যাপ, সেখানেও বিজ্ঞাপন আর ট্র্যাকারের সার্ভার আটকায়।'],
+  lx_no: ['This needs systemd, which this system does not use.', 'এর জন্য systemd লাগে, যা এই system-এ নেই।'],
+  lx_lan: ['Cover the home network', 'বাসার পুরো network-এ সুরক্ষা'], lx_lan_sub: ['Phones, TVs and other devices can use this PC as their DNS server. It has to stay on for that.', 'ফোন, টিভি আর অন্য যন্ত্র এই PC-কে DNS server হিসেবে ব্যবহার করতে পারবে। তার জন্য PC চালু থাকতে হবে।'], lx_lan_on: ['In your router, enter {0} as the DNS server. Before you switch this off, take it out again.', 'Router-এ DNS server হিসেবে {0} লিখুন। এটা বন্ধ করার আগে সেখান থেকে সরিয়ে নিন।'],
+  lx_pc: ['Certificate for other programs too', 'অন্য program-এর জন্যও সার্টিফিকেট'], lx_pc_sub: ['Your browsers have it already. This adds it to the list that the rest of the system uses.', 'ব্রাউজারে এটা আগেই বসেছে। এতে system-এর বাকি program-ও এটা চিনবে।'],
+  lx_in: ['Sign out and in again once', 'একবার sign out করে আবার ঢুকুন'], lx_in_sub: ['Firefox is covered already. On this desktop, Chrome and its relatives see the shield only after the next sign-in.', 'Firefox-এ ঢাল এখনই কাজ করছে। এই desktop-এ Chrome আর তার মতো ব্রাউজার ঢালটা দেখবে পরের sign-in থেকে।'], ok_seen: ['Got it', 'বুঝেছি'],
+  auto_up_ask: ['New versions come from GitHub and have their signature checked. Installing one needs your administrator password, so Dhaal asks first.', 'GitHub থেকে নতুন version নামে, আসল কি না যাচাই হয়। বসাতে administrator password লাগে, তাই ঢাল আগে জিজ্ঞেস করে।'],
+};
+
+/// What is said differently on Linux.
+const LINUX = {
+  lost_sub: ['Another app, such as a VPN, changed the proxy setting of the desktop.', 'অন্য কোনো অ্যাপ, যেমন VPN, desktop-এর প্রক্সি সেটিং বদলে দিয়েছে।'],
+  renew_sub: ['The new one can do less, so it is harder to misuse.', 'নতুনটার ক্ষমতা সীমিত, তাই অপব্যবহার করা কঠিন।'],
+  cert_still: ['A browser kept the certificate. Close your browsers and try again.', 'কোনো একটা ব্রাউজারে সার্টিফিকেট রয়ে গেছে। ব্রাউজার বন্ধ করে আবার চেষ্টা করুন।'],
+  cert_del_sub: ['YouTube and in-page ads will show again.', 'YouTube আর পেজের ভেতরের বিজ্ঞাপন আবার দেখা যাবে।'],
+  autostart: ['Start when you sign in', 'Sign in করলেই চালু হোক'],
+  pm_b: ['The key is made here, and only your user account can read it.', 'চাবিটা এখানেই তৈরি, আর শুধু আপনার user account-ই তা পড়তে পারে।'],
+  pm_d: ['It goes into your browsers: Chrome, Brave, Firefox and others. Restart those that are open. You can take it back any time in Settings.', 'এটা বসবে আপনার ব্রাউজারে: Chrome, Brave, Firefox ইত্যাদি। খোলা ব্রাউজার একবার বন্ধ করে আবার খুলুন। সেটিংস থেকে যেকোনো সময় সরানো যায়।'],
+  th_auto: ['Same as the desktop', 'Desktop-এর মতো'],
+  about_sub: ['One shield for Linux that stops ads and trackers in every browser and app.', 'Linux-এর জন্য একটা ঢাল, যা সব ব্রাউজার আর অ্যাপের বিজ্ঞাপন ও ট্র্যাকার আটকায়।'],
+  limits_sub: ['Apps that ignore the proxy setting are covered only when “Cover every program” is on, and then whole servers are blocked, not ads inside a page. On sites with checks like Cloudflare’s, some in-page ads may remain. No blocker catches everything, and Dhaal does not replace an antivirus.', 'যেসব অ্যাপ প্রক্সি মানে না, সেগুলোয় ঢাল কাজ করে শুধু “সব program-এ সুরক্ষা” চালু থাকলে, আর তখন পেজের ভেতরের বিজ্ঞাপন নয়, পুরো সার্ভার আটকায়। Cloudflare-এর মতো যাচাই আছে এমন সাইটে কিছু বিজ্ঞাপন থেকে যেতে পারে। কোনো ব্লকারই ১০০% আটকায় না, আর ঢাল অ্যান্টিভাইরাসের বিকল্প নয়।'],
+  w1_b: ['The proxy setting of your desktop will point to Dhaal. Turning Dhaal off puts the old one back.', 'Desktop-এর প্রক্সি সেটিং ঢালের দিকে ঘুরবে। ঢাল বন্ধ করলে আগেরটা ফিরে আসে।'],
+  w1_c: ['It keeps working when this window is closed. Open Dhaal from the menu to see it again.', 'এই window বন্ধ করলেও কাজ চলে। আবার দেখতে menu থেকে ঢাল খুলুন।'],
 };

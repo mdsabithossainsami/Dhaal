@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Dhaal
+Name[bn]=ঢাল
+GenericName=Ad and tracker shield
+Comment=Blocks ads, trackers and malware in every browser and app
+Comment[bn]=সব ব্রাউজার আর অ্যাপের বিজ্ঞাপন, ট্র্যাকার আর ম্যালওয়্যার আটকায়
+Exec=/usr/lib/dhaal/dhaal-app
+Icon=dhaal
+Terminal=false
+Categories=Network;Security;
+Keywords=adblock;ads;tracker;privacy;dns;
+StartupWMClass=dhaal-app

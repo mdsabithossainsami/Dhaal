@@ -1,14 +1,15 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! The app itself: window, tray icon and the switches behind the buttons.
 //!
 //!   dhaal                      normal start
-//!   dhaal --hidden             start in the tray (used at Windows start-up)
+//!   dhaal --hidden             start in the tray (used when the PC starts)
 //!   dhaal --quit               ask the running copy to stop (used by the installer)
 //!   dhaal --prepare            make this PC's certificate, so the installer can add it (exit code 0: add it, 2: not needed)
 //!   dhaal --restore            after a restart without Dhaal: put Windows' proxy setting back
 //!   dhaal --cleanup            put Windows' proxy setting back, remove the certificate and start-up entry
 //!   dhaal --watchdog <pid>     wait for <pid>, then put the proxy setting back if that is still needed
-//!   dhaal --sandbox <folder>   for tests: own data folder, and no Windows setting is touched
+//!   dhaal --sandbox <folder>   for tests: own data folder, and no setting of the system is touched
+//!   dhaal --after <pid>        Linux: wait until <pid> has ended (used after an update)
 
 use dhaal::{core::Core, lists::LISTS, procs::Procs, proxy, settings::AppMode, stats, system, updater};
 use parking_lot::Mutex;
@@ -24,10 +25,14 @@ struct Shell { core: Arc<Core>, sandbox: bool, error: Mutex<Option<String>> }
 type Out<T = ()> = Result<T, String>;
 fn text(e: impl std::fmt::Display) -> String { format!("{e:#}") }
 
+#[cfg(target_os = "linux")]
+use dhaal::{linux::{control, run, service}, roots, system::data_dir};
+
+#[cfg(windows)]
 fn data_dir() -> PathBuf { PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Dhaal") }
 
 impl Shell {
-    /// Points Windows at the shield, or puts its proxy setting back, to match the switches.
+    /// Points the system at the shield, or puts its proxy setting back, to match the switches.
     fn apply(&self) -> Out {
         if self.sandbox { return Ok(()); }
         let on = { let s = self.core.settings.read(); s.enabled && s.onboarded };
@@ -51,7 +56,17 @@ impl Shell {
     }
 }
 
-#[tauri::command]
+/// What only Linux has.
+#[cfg(target_os = "linux")]
+fn linux(c: &Core) -> Value {
+    let dns = service::is_active();
+    json!({ "dns": dns, "can": service::has_systemd(), "lan": dns && service::Config::load().lan, "at": service::home_addresses().first(), "pc": roots::pc_contains(&c.ca().der), "session": system::wants_new_session() })
+}
+#[cfg(windows)]
+fn linux(_: &Core) -> Value { Value::Null }
+
+// Off the window's thread: the answers partly come from other programs.
+#[tauri::command(async)]
 fn state(s: State<Shell>) -> Value {
     let c = &s.core;
     let trusted = s.check_certificate();
@@ -66,6 +81,7 @@ fn state(s: State<Shell>) -> Value {
         // Something else (a VPN, another blocker) may have replaced the setting; then the shield sees nothing.
         "connected": s.sandbox || system::is_on(c.port.load(Relaxed)),
         "sources": LISTS.iter().map(|l| json!({ "id": l.id, "name": l.name, "category": l.category, "on": set.list_on(l), "core": l.core })).collect::<Vec<_>>(),
+        "linux": linux(c), "silent": updater::silent(),
         "version": VERSION, "theme": set.theme, "auto_update": set.auto_update, "sites_history": set.sites_history, "hidden": set.hidden, "hide_adult": set.hide_adult, "renew": trusted && set.https && !s.core.ca().limited, "update": *c.updater.state.lock(), "page": updater::PAGE,
     })
 }
@@ -169,12 +185,19 @@ fn change(app: AppHandle, s: State<Shell>, change: Change) -> Out {
     Ok(())
 }
 
+/// What went wrong, in words the window can show.
+fn why(e: anyhow::Error) -> String {
+    #[cfg(target_os = "linux")]
+    let e = roots::explain(e);
+    if e.to_string().contains("0x800704C7") { "declined".into() } else { text(e) }
+}
+
 /// Adds the local certificate. Windows shows its own question, and "No" there means no.
 #[tauri::command]
 async fn trust(s: State<'_, Shell>) -> Out {
     if !s.sandbox {
         let c = s.core.clone();
-        tauri::async_runtime::spawn_blocking(move || c.ca().install()).await.map_err(text)?.map_err(|e| if e.to_string().contains("0x800704C7") { "declined".into() } else { text(e) })?;
+        tauri::async_runtime::spawn_blocking(move || c.ca().install()).await.map_err(text)?.map_err(why)?;
     }
     if !s.check_certificate() { return Err("declined".into()); }
     s.core.untrusting.lock().clear();
@@ -186,7 +209,7 @@ async fn trust(s: State<'_, Shell>) -> Out {
 async fn renew(s: State<'_, Shell>) -> Out {
     if s.sandbox { return Err("sandbox".into()); }
     let c = s.core.clone();
-    let r = tauri::async_runtime::spawn_blocking(move || c.renew_ca()).await.map_err(text)?.map_err(|e| if e.to_string().contains("0x800704C7") { "declined".into() } else { text(e) });
+    let r = tauri::async_runtime::spawn_blocking(move || c.renew_ca()).await.map_err(text)?.map_err(why);
     s.check_certificate();
     r
 }
@@ -238,11 +261,36 @@ fn open(what: &str) {
 async fn check_update(s: State<'_, Shell>) -> Out { let c = s.core.clone(); c.updater.check(&c.net, &c.dir, VERSION, true).await.map_err(text) }
 
 #[tauri::command]
-fn install_update(s: State<Shell>) -> Out { if s.sandbox { return Err("sandbox".into()); } s.core.updater.install(&s.core.dir, true).map_err(text) }
+async fn install_update(s: State<'_, Shell>) -> Out {
+    if s.sandbox { return Err("sandbox".into()); }
+    let c = s.core.clone();
+    tauri::async_runtime::spawn_blocking(move || c.updater.install(&c.dir, true)).await.map_err(text)?.map_err(why)
+}
+
+/// Linux: covers the programs that ignore the proxy (`dns`), other devices at home (`lan`), and trust in programs that are no browsers (`pc`).
+#[tauri::command]
+async fn cover(s: State<'_, Shell>, what: String, on: bool) -> Out {
+    #[cfg(target_os = "linux")]
+    if !s.sandbox {
+        let c = s.core.clone();
+        return tauri::async_runtime::spawn_blocking(move || match (what.as_str(), on) {
+            ("dns" | "lan", _) => system::run_as_admin(&[&what, if on { "on" } else { "off" }]),
+            ("pc", true) => roots::add_for_pc(&c.ca().der),
+            ("pc", false) => system::run_as_admin(&["system-cert", "remove"]),
+            _ => anyhow::bail!("no such thing"),
+        }).await.map_err(text)?.map_err(why);
+    }
+    let _ = (s, what, on);
+    Err("sandbox".into())
+}
 
 /// Gives the title bar the page's own colour (0xBBGGRR).
 #[tauri::command]
 fn caption(w: tauri::WebviewWindow, colour: u32, dark: bool) {
+    #[cfg(target_os = "linux")]
+    let _ = (w, colour, dark);
+    #[cfg(windows)]
+    {
     use windows::Win32::{Foundation::HWND, Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE}};
     if let Ok(h) = w.hwnd() {
         let (h, dark) = (HWND(h.0), dark as i32);
@@ -250,6 +298,7 @@ fn caption(w: tauri::WebviewWindow, colour: u32, dark: bool) {
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
             let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &colour as *const _ as _, 4);
         }
+    }
     }
 }
 
@@ -269,7 +318,7 @@ fn show(app: &AppHandle) {
             .title("Dhaal").inner_size(1200.0, 820.0).min_inner_size(940.0, 620.0).background_color(tauri::window::Color(7, 17, 14, 255)).center()
             // The window shows Dhaal's own pages and nothing else.
             .on_navigation(|u| matches!(u.host_str(), Some("tauri.localhost")) || u.scheme() == "tauri").build();
-        if let Ok(w) = w { let _ = w.set_focus(); }
+        match w { Ok(w) => { let _ = w.set_focus(); } Err(e) => eprintln!("the window did not open: {e}") }
     });
 }
 
@@ -320,7 +369,7 @@ fn background(app: AppHandle, core: Arc<Core>) {
                 next = stats::now() + if ok { 6 * 3600 } else { 3600 };
             }
             // Never under the user's hands: with the window open, it offers the update instead.
-            if auto && !h.state::<Shell>().sandbox && c.updater.state.lock().ready && h.get_webview_window("main").is_none() { let _ = c.updater.install(&c.dir, false); }
+            if auto && updater::silent() && !h.state::<Shell>().sandbox && c.updater.state.lock().ready && h.get_webview_window("main").is_none() { let _ = c.updater.install(&c.dir, false); }
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
@@ -346,15 +395,38 @@ fn background(app: AppHandle, core: Arc<Core>) {
     });
 }
 
+/// Another copy is running already. One with a window does what this start was for; one without makes way. Says whether to go on.
+#[cfg(target_os = "linux")]
+fn make_way(dir: &std::path::Path, quit: bool, hidden: bool) -> bool {
+    let ask = |c: &str| control::ask(&control::socket(dir), &control::Order::new(c));
+    let window = ask("status").is_ok_and(|v| v["window"] == true);
+    if window && !quit { if !hidden { let _ = ask("show"); } return false; }
+    let _ = ask("quit");
+    for _ in 0..100 { if !control::is_running(dir) { break; } std::thread::sleep(Duration::from_millis(100)); }
+    !quit
+}
+
+/// WebKit's fast way of drawing leaves the window empty with NVIDIA's driver and in many virtual machines.
+#[cfg(target_os = "linux")]
+fn prepare_screen() {
+    let slow = std::path::Path::new("/sys/module/nvidia").exists() || std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|t| t.contains(" hypervisor"));
+    if slow && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1"); }
+}
+
 fn main() {
     system::harden();
+    #[cfg(target_os = "linux")]
+    system::WINDOW.store(true, Relaxed);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     if let Some(pid) = after("--watchdog").and_then(|p| p.parse().ok()) { return system::watchdog(&data_dir(), pid); }
     if args.iter().any(|a| a == "--restore") {
         let dir = data_dir();
         // With start-up on, the shield itself is about to come back.
+        #[cfg(windows)]
         if !dhaal::settings::Settings::load(&dir).autostart { let _ = system::turn_off(&dir); }
+        #[cfg(target_os = "linux")]
+        system::restore_after_crash(&dir);
         return;
     }
     if args.iter().any(|a| a == "--prepare") {
@@ -381,11 +453,19 @@ fn main() {
     let dir = sandbox.clone().map_or_else(data_dir, PathBuf::from);
 
     let sandboxed = sandbox.is_some();
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(pid) = after("--after").and_then(|p| p.parse().ok()) { system::wait_for(pid, Duration::from_secs(30)); }
+        if control::is_running(&dir) && !make_way(&dir, quit_only, hidden) { return; }
+        prepare_screen();
+    }
+    #[allow(unused_mut)]
     let mut b = tauri::Builder::default();
     // A second start only brings the first one's window up.
+    #[cfg(windows)]
     if sandbox.is_none() { b = b.plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { app.exit(0) } else { show(app) })); }
     let app = b
-        .invoke_handler(tauri::generate_handler![state, overview, pulse, app_detail, live, icon, change, trust, renew, untrust, update, clear_history, forget, reconnect, open, check_update, install_update, caption, quit])
+        .invoke_handler(tauri::generate_handler![state, overview, pulse, app_detail, live, icon, change, trust, renew, untrust, update, clear_history, forget, reconnect, open, check_update, install_update, cover, caption, quit])
         .setup(move |app| {
             // No other copy was running, so there is nothing to stop.
             if quit_only { std::process::exit(0); }
@@ -397,6 +477,17 @@ fn main() {
             let listener = tauri::async_runtime::block_on(proxy::bind(port))?;
             core.port.store(listener.local_addr()?.port(), Relaxed);
             tauri::async_runtime::spawn(proxy::serve(core.clone(), listener));
+            #[cfg(target_os = "linux")]
+            {
+                let h = app.handle().clone();
+                let extra = Box::new(move |c: &str| { match c { "show" => show(&h), "quit" => h.exit(0), "apply" => { let _ = h.state::<Shell>().apply(); paint_tray(&h); } _ => return false } true });
+                let _inside = tauri::async_runtime::handle().inner().enter();
+                control::serve(core.clone(), &control::socket(&dir), control::Side::Shield { version: VERSION, window: true, extra })?;
+                if !shell.sandbox { run::keep_certificate(core.clone()); let _ = system::start_watchdog(); tokio::spawn(control::follow_service(core.clone())); }
+                let h = app.handle().clone();
+                tokio::spawn(async move { run::stopped().await; h.exit(0); });
+            }
+            #[cfg(windows)]
             if !shell.sandbox {
                 use std::os::windows::process::CommandExt;
                 let _ = std::process::Command::new(std::env::current_exe()?).args(["--watchdog", &std::process::id().to_string()]).creation_flags(0x0800_0000).spawn();
@@ -407,7 +498,11 @@ fn main() {
             app.manage(shell);
             let h = app.handle();
             let (on, tip) = tray_look(&core);
-            TrayIconBuilder::with_id("tray").tooltip(tip).menu(&tray_menu(h)?).show_menu_on_left_click(false)
+            #[cfg(target_os = "linux")]
+            let has_tray = system::has_tray_library();
+            #[cfg(windows)]
+            let has_tray = true;
+            let tray = TrayIconBuilder::with_id("tray").tooltip(tip).menu(&tray_menu(h)?).show_menu_on_left_click(false)
                 .icon(Image::from_bytes(if on { include_bytes!("../icons/tray-on.png") } else { include_bytes!("../icons/tray-off.png") })?)
                 .on_menu_event(|app, e| {
                     let s = app.state::<Shell>();
@@ -419,8 +514,8 @@ fn main() {
                         _ => {}
                     }
                 })
-                .on_tray_icon_event(|t, e| if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e { show(t.app_handle()) })
-                .build(app)?;
+                .on_tray_icon_event(|t, e| if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e { show(t.app_handle()) });
+            if has_tray { tray.build(app)?; }
             background(h.clone(), core);
             if !hidden { show(h); }
             Ok(())
@@ -439,6 +534,8 @@ fn main() {
         RunEvent::Exit => {
             let s = app.state::<Shell>();
             if !s.sandbox { let _ = system::turn_off(&s.core.dir); }
+            #[cfg(target_os = "linux")]
+            let _ = std::fs::remove_file(control::socket(&s.core.dir));
             let _ = s.core.stats.flush();
         }
         _ => {}

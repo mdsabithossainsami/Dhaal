@@ -4,3 +4,4 @@
 /installer/*.sig
 *.key
 /env.sh
+/dist

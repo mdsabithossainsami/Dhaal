@@ -1,16 +1,16 @@
 //! The local certificate authority. It is made on this PC, its key never leaves it, and the key
-//! file is sealed with Windows DPAPI so another Windows account cannot use a copy of it.
+//! file is sealed with Windows DPAPI so another Windows account cannot use a copy of it. (Linux has nothing like that
+//! on every PC; there only the user can read the file, as with an SSH key.)
 //! It can vouch for websites only (not for programs or mail), and not for banks and governments:
 //! Windows itself then turns such a certificate down, whoever made it.
 
-use crate::{sensitive::{ENDINGS, MONEY}, settings::write_safely};
-use anyhow::{anyhow, bail, Context, Result};
+use crate::{roots, sensitive::{ENDINGS, MONEY}, settings::write_safely};
+use anyhow::{bail, Context, Result};
 use lru::LruCache;
 use parking_lot::Mutex;
 use rcgen::{BasicConstraints, CertificateParams, CertificateRevocationListParams, CrlDistributionPoint, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, KeyIdMethod, KeyUsagePurpose, NameConstraints, PublicKeyData, SanType, SerialNumber};
 use std::{fs, num::NonZeroUsize, path::Path, sync::{atomic::{AtomicU16, Ordering::Relaxed}, Arc}};
 use tokio_rustls::rustls::{self, pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer}, ServerConfig};
-use windows::{core::w, Win32::{Foundation::{LocalFree, HLOCAL}, Security::Cryptography::*}};
 
 pub const CA_NAME: &str = "Dhaal Local Shield CA";
 const DAY: i64 = 86_400;
@@ -26,25 +26,6 @@ pub struct Ca {
     pub port: AtomicU16,
 }
 
-fn dpapi(data: &[u8], seal: bool) -> Result<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    unsafe {
-        if seal { CryptProtectData(&input, w!("Dhaal CA key"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)? }
-        else { CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)? }
-        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-        LocalFree(Some(HLOCAL(out.pbData as _)));
-        Ok(v)
-    }
-}
-
-/// The thumbprint Windows knows a certificate by.
-fn thumbprint(der: &[u8]) -> Result<String> {
-    let (mut out, mut len) = ([0u8; 20], 20u32);
-    unsafe { CryptHashCertificate(None, CALG_SHA1, 0, der, Some(out.as_mut_ptr()), &mut len)?; }
-    Ok(out.iter().map(|b| format!("{b:02x}")).collect())
-}
-
 /// The certificate that was in use before this one. Its key is gone, so nothing can be signed with it any more;
 /// the file is kept only to be able to take it out of Windows.
 const OLD: &str = "ca-old.cer";
@@ -52,7 +33,7 @@ const OLD: &str = "ca-old.cer";
 impl Ca {
     fn load(dir: &Path) -> Result<Self> {
         let (der, sealed) = (fs::read(dir.join("ca.cer"))?, fs::read(dir.join("ca.key"))?);
-        let key = KeyPair::try_from(dpapi(&sealed, false).context("CA key cannot be opened by this Windows account")?)?;
+        let key = KeyPair::try_from(roots::seal(&sealed, false).context("CA key cannot be opened by this Windows account")?)?;
         let (_, c) = x509_parser::parse_x509_certificate(&der)?;
         if c.public_key().subject_public_key.data.as_ref() != key.der_bytes() { bail!("certificate and key do not belong together"); }
         if c.validity().not_after.timestamp() < crate::stats::now() as i64 + 30 * DAY { bail!("certificate has run out"); }
@@ -80,7 +61,7 @@ impl Ca {
         p.not_after = now + time::Duration::days(365 * 5);
         let cert = p.self_signed(&key)?;
         fs::create_dir_all(dir)?;
-        write_safely(&dir.join("ca.key"), &dpapi(&key.serialize_der(), true)?)?;
+        write_safely(&dir.join("ca.key"), &roots::seal(&key.serialize_der(), true)?)?;
         write_safely(&dir.join("ca.cer"), cert.der())?;
         Self::with(cert.der().to_vec(), key, true)
     }
@@ -125,8 +106,8 @@ impl Ca {
     pub fn remove_old(dir: &Path) -> Result<()> {
         let f = dir.join(OLD);
         let Ok(der) = fs::read(&f) else { return Ok(()) };
-        take_out(&der)?;
-        if !is_in_roots(&der) { fs::remove_file(f)?; }
+        roots::take_out(&der)?;
+        if !roots::contain(&der) { fs::remove_file(f)?; }
         Ok(())
     }
 
@@ -175,57 +156,12 @@ impl Ca {
     }
 
     /// Is the certificate in the roots this user trusts?
-    pub fn is_trusted(&self) -> bool { is_in_roots(&self.der) }
+    pub fn is_trusted(&self) -> bool { roots::contain(&self.der) }
 
-    /// Windows itself asks the user to confirm; nothing here can skip that question.
-    pub fn install(&self) -> Result<()> {
-        if self.is_trusted() { return Ok(()); }
-        unsafe {
-            let store = CertOpenSystemStoreW(None, w!("ROOT"))?;
-            let r = CertAddEncodedCertificateToStore(Some(store), X509_ASN_ENCODING, &self.der, CERT_STORE_ADD_USE_EXISTING, None);
-            let _ = CertCloseStore(Some(store), 0);
-            r.map_err(|e| anyhow!("certificate was not added: {e}"))
-        }
-    }
+    /// The system asks the user to confirm; nothing here can skip that question.
+    pub fn install(&self) -> Result<()> { if self.is_trusted() { Ok(()) } else { roots::add(&self.der) } }
 
-    pub fn uninstall(&self) -> Result<()> { take_out(&self.der) }
-}
-
-/// Windows includes the whole PC's roots here.
-fn is_in_roots(der: &[u8]) -> bool { find_in_store(der, |_| Ok(())).unwrap_or(false) }
-
-/// The installer puts it there; the app itself only adds it for the current user.
-fn is_trusted_for_pc(der: &[u8]) -> bool {
-    unsafe {
-        let flags = CERT_OPEN_STORE_FLAGS(CERT_SYSTEM_STORE_LOCAL_MACHINE) | CERT_STORE_READONLY_FLAG;
-        CertOpenStore(CERT_STORE_PROV_SYSTEM_W, CERT_QUERY_ENCODING_TYPE(0), None, flags, Some(w!("ROOT").0 as _))
-            .map_err(Into::into).and_then(|s| find_in(der, s, |_| Ok(()))).unwrap_or(false)
-    }
-}
-
-fn find_in_store(der: &[u8], then: impl FnOnce(*const CERT_CONTEXT) -> Result<()>) -> Result<bool> {
-    find_in(der, unsafe { CertOpenSystemStoreW(None, w!("ROOT"))? }, then)
-}
-
-fn find_in(der: &[u8], store: HCERTSTORE, then: impl FnOnce(*const CERT_CONTEXT) -> Result<()>) -> Result<bool> {
-    unsafe {
-        let ctx = CertCreateCertificateContext(X509_ASN_ENCODING, der);
-        if ctx.is_null() { let _ = CertCloseStore(Some(store), 0); return Ok(false); }
-        let found = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING, Some(ctx as _), None);
-        let hit = !found.is_null();
-        let r = if hit { then(found) } else { Ok(()) };
-        let _ = CertFreeCertificateContext(Some(ctx));
-        let _ = CertCloseStore(Some(store), 0);
-        r.map(|_| hit)
-    }
-}
-
-/// Removes a certificate everywhere. A copy trusted for the whole PC needs an administrator, so Windows asks.
-fn take_out(der: &[u8]) -> Result<()> {
-    if is_trusted_for_pc(der) { crate::system::run_as_admin("certutil.exe", &format!("-delstore Root {}", thumbprint(der)?))?; }
-    if !is_in_roots(der) { return Ok(()); }
-    // Deleting frees the context, so it must not be freed again.
-    find_in_store(der, |c| unsafe { CertDeleteCertificateFromStore(c).map_err(|e| anyhow!("certificate was not removed: {e}")) }).map(|_| ())
+    pub fn uninstall(&self) -> Result<()> { roots::take_out(&self.der) }
 }
 
 #[cfg(test)]
@@ -240,14 +176,16 @@ mod tests {
         let a = Ca::load_or_create(&dir).unwrap();
         let b = Ca::load_or_create(&dir).unwrap();
         assert!(a.der == b.der && b.limited);
-        // The key on disk is sealed, not a plain PKCS#8 file.
+        // The key on disk is of no use to anybody else.
+        #[cfg(windows)]
         assert!(KeyPair::try_from(fs::read(dir.join("ca.key")).unwrap()).is_err());
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(dir.join("ca.key")).unwrap().permissions()) & 0o777, 0o600);
         let c = b.server_config("www.example.com").unwrap();
         assert!(Arc::ptr_eq(&c, &b.server_config("www.example.com").unwrap()));
         assert!(b.server_config("127.0.0.1").is_ok());
         assert!(!b.crl().unwrap().is_empty());
-        assert!(!b.is_trusted() && !is_trusted_for_pc(&b.der));
-        assert_eq!(thumbprint(b"abc").unwrap(), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert!(!b.is_trusted());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -268,9 +206,9 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Windows' own check of certificates, with ours as the only root it knows.
+    /// The system's own check of certificates, with ours as the only root it knows.
     #[test]
-    fn windows_turns_it_down_for_a_bank() {
+    fn it_is_turned_down_for_a_bank() {
         use rustls::{client::danger::ServerCertVerifier, pki_types::{ServerName, UnixTime}};
         let dir = dir("bank");
         let ca = Ca::load_or_create(&dir).unwrap();

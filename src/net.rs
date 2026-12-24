@@ -1,4 +1,4 @@
-//! Outgoing connections. Certificates of real servers are checked by Windows, exactly as strictly
+//! Outgoing connections. Certificates of real servers are checked by the system, exactly as strictly
 //! as a browser would, because the browser can no longer see them itself. The address a name leads to
 //! is checked too: a browser behind a proxy never learns it.
 
@@ -42,6 +42,16 @@ impl Refused {
     pub fn list(&self) -> &'static str { match self { Self::Address(_, l) => l, Self::Inside(_) => "Dhaal" } }
     /// Finds it inside the network library's own errors.
     pub fn of<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a Self> { std::iter::successors(Some(e), |e| e.source()).find_map(|e| e.downcast_ref()) }
+}
+
+/// Does the server's certificate come from somebody unknown, or is one missing in between?
+#[cfg(target_os = "linux")]
+pub fn unknown_issuer(e: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(e), |e| e.source()).any(|e| {
+        // The network library hides it inside an I/O error, which does not give it away as its source.
+        let e = e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref()).map_or(e, |e| e as _);
+        matches!(e.downcast_ref(), Some(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)))
+    })
 }
 
 /// The old kind of address that a new one may carry inside it. Written that way, it would slip past a check.
@@ -93,13 +103,13 @@ impl Guard {
     /// Without a proxy the browser itself would see that and ask the user.
     pub async fn reaches_inside(&self, site: &str, host: &str) -> Option<Refused> {
         if site.is_empty() || site == host || HOME.iter().any(|h| host.ends_with(h)) || !self.was_outside(site) || self.was_outside(host) || self.proceed.lock().contains(site) { return None; }
-        let found: Vec<SocketAddr> = tokio::time::timeout(Duration::from_secs(20), tokio::net::lookup_host((host.trim_matches(['[', ']']), 0))).await.ok()?.ok()?.collect();
+        let found = look_up(host.trim_matches(['[', ']']), 0).await.ok()?;
         let first = found.first()?.ip();
         found.iter().all(|a| is_inside(a.ip())).then_some(Refused::Inside(first))
     }
 
     async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, Error> {
-        let found: Vec<SocketAddr> = tokio::time::timeout(Duration::from_secs(20), tokio::net::lookup_host((host, port))).await??.collect();
+        let found = look_up(host, port).await?;
         self.allowed(host, found, Instant::now()).map_err(Into::into)
     }
 
@@ -138,6 +148,17 @@ impl Guard {
 /// Names made for reaching one's own device at home from its maker's website.
 const HOME: &[&str] = &[".plex.direct", ".ui.direct"];
 
+async fn look_up(host: &str, port: u16) -> Result<Vec<SocketAddr>, Error> {
+    // With Dhaal's own name service on, the system would answer "nowhere" for names that the proxy has decided to let through.
+    #[cfg(target_os = "linux")]
+    if let Some(ips) = crate::linux::dns::unfiltered(host).await { return Ok(ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect()); }
+    let found: Vec<SocketAddr> = tokio::time::timeout(Duration::from_secs(20), tokio::net::lookup_host((host, port))).await??.collect();
+    // "Nowhere" from a name service that blocks is no address. Without this it would look like a trick to reach this computer.
+    #[cfg(target_os = "linux")]
+    if host.parse::<IpAddr>().is_err() && !found.is_empty() && found.iter().all(|a| a.ip().is_unspecified()) { return Err("the name service blocks this name".into()); }
+    Ok(found)
+}
+
 #[derive(Clone)]
 struct Dns(Arc<Guard>);
 impl tower_service::Service<Name> for Dns {
@@ -148,22 +169,22 @@ impl tower_service::Service<Name> for Dns {
     fn call(&mut self, name: Name) -> Self::Future { let g = self.0.clone(); Box::pin(async move { Ok(g.resolve(name.as_str(), 0).await?.into_iter()) }) }
 }
 
-/// Windows' check of a server's certificate, and one more: is this a bank? Then the connection ends here,
+/// The system's check of a server's certificate, and one more: is this a bank? Then the connection ends here,
 /// before anything has been asked, and the browser is sent there by itself.
-struct Checked { windows: rustls_platform_verifier::Verifier, guard: Arc<Guard> }
+struct Checked { system: rustls_platform_verifier::Verifier, guard: Arc<Guard> }
 impl std::fmt::Debug for Checked { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("Checked") } }
 impl ServerCertVerifier for Checked {
     fn verify_server_cert(&self, cert: &CertificateDer<'_>, chain: &[CertificateDer<'_>], name: &ServerName<'_>, ocsp: &[u8], now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
-        let ok = self.windows.verify_server_cert(cert, chain, name, ocsp, now)?;
+        let ok = self.system.verify_server_cert(cert, chain, name, ocsp, now)?;
         if sensitive::owner(cert) {
             self.guard.banks.lock().insert(name.to_str().to_ascii_lowercase());
             return Err(rustls::Error::General("this server belongs to a bank".into()));
         }
         Ok(ok)
     }
-    fn verify_tls12_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> { self.windows.verify_tls12_signature(m, c, d) }
-    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> { self.windows.verify_tls13_signature(m, c, d) }
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { self.windows.supported_verify_schemes() }
+    fn verify_tls12_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> { self.system.verify_tls12_signature(m, c, d) }
+    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> { self.system.verify_tls13_signature(m, c, d) }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { self.system.supported_verify_schemes() }
 }
 
 type Http = Client<HttpsConnector<HttpConnector<Dns>>, Body>;
@@ -184,7 +205,7 @@ impl Net {
         let guard = Arc::new(Guard::new());
         let tls = || -> Result<ClientConfig> {
             let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-            let check = Checked { windows: rustls_platform_verifier::Verifier::new(provider.clone())?, guard: guard.clone() };
+            let check = Checked { system: rustls_platform_verifier::Verifier::new(provider.clone())?, guard: guard.clone() };
             let mut c = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions()?
                 .dangerous().with_custom_certificate_verifier(Arc::new(check)).with_no_client_auth();
             c.resumption = rustls::client::Resumption::in_memory_sessions(2048);

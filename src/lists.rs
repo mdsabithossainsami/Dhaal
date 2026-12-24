@@ -12,6 +12,7 @@ pub enum Category {
 }
 
 impl Category {
+    pub fn named(s: &str) -> Option<Self> { [Self::Ad, Self::Tracker, Self::Malware, Self::Annoyance].into_iter().find(|c| c.as_str() == s) }
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ad => "ad",
