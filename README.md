@@ -190,7 +190,7 @@ To try it without touching any Windows setting: `dhaal.exe --sandbox C:\some\fol
 
 </details>
 
-## 📜 Licence: free to use, not for sale
+## 📜 Licence: free to use, not for sale.
 
 | ✅ You may | ❌ You may not |
 |:--|:--|
