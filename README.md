@@ -147,7 +147,9 @@ A fair question, because an ad blocker for the whole PC sits in a sensitive plac
   1. a built-in list of more than 300 names, the banks of Bangladesh I could find among them, and the sites you add yourself
   2. names that say what they are, such as `…bank.com`, `pay.…` or `….gov.bd`
   3. the site's own certificate: if it was given to a bank, Dhaal hangs up before it asks for anything, and your browser goes there by itself
-  4. Dhaal's certificate is **not valid** for the listed names. Even if somebody stole its key, Windows would turn it down there
+  4. Dhaal's certificate is **not valid** for the listed money and government sites. Even if somebody stole its key, Windows would turn it down there
+
+  Number 4 does not cover sign-in, password and health sites, such as Google's sign-in, Bitwarden or Proton. Dhaal never opens the ones on its list, but there it is Dhaal that keeps out, not Windows.
 
   A small bank that slips through all of this can still be opened like any other site. If you want to be completely sure about yours, add it in **Settings → Sites that are never opened**.
 - **The certificate can vouch for websites only**, not for programs or mail.
