@@ -96,7 +96,8 @@ async fn perform(core: &Arc<Core>, side: &Side, o: &Order, trusted: bool) -> Res
     match o.cmd.as_str() {
         "status" => {
             let (s, l) = (core.settings.read().clone(), core.lists.lock().clone());
-            let mut v = json!({ "on": s.enabled, "active": core.active(), "paused_until": core.paused_until.load(Relaxed), "now": stats::now(), "rules": l.rules, "ready": l.ready, "updating": l.updating, "updated": l.updated, "error": l.error, "trusted_user": trusted });
+            // Not named "error": that would say that there is no answer.
+            let mut v = json!({ "on": s.enabled, "active": core.active(), "paused_until": core.paused_until.load(Relaxed), "now": stats::now(), "rules": l.rules, "ready": l.ready, "updating": l.updating, "updated": l.updated, "lists_error": l.error, "trusted_user": trusted });
             let more = match side {
                 Side::Shield { version, window, .. } => { let port = core.port.load(Relaxed); json!({ "kind": "shield", "version": version, "window": window, "port": port, "https": s.https, "trusted": core.trusted.load(Relaxed), "onboarded": s.onboarded }) }
                 Side::Service { config, dns } => json!({ "kind": "names", "version": env!("DHAAL_VERSION"), "lan": config.lan, "servers": if trusted { dns.upstream().iter().map(|a| a.ip().to_string()).collect() } else { vec![] }, "asked": super::service::is_active() }),
@@ -189,6 +190,9 @@ mod tests {
             let say = |cmd: &str, arg: &str, n: u64| { let (at, o) = (at.clone(), Order { cmd: cmd.into(), arg: arg.into(), n }); async move { tokio::task::spawn_blocking(move || ask(&at, &o)).await.unwrap() } };
             assert!(is_running(&dir));
             assert_eq!(say("status", "", 0).await.unwrap()["version"], "1.2.3");
+            // Lists that could not be fetched are no reason to think that the shield is gone.
+            core.lists.lock().error = Some("easylist: timed out".into());
+            assert_eq!(say("status", "", 0).await.unwrap()["lists_error"], "easylist: timed out");
             say("pause", "", 15).await.unwrap();
             assert!(!core.active());
             say("resume", "", 0).await.unwrap();

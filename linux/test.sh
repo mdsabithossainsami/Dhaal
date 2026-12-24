@@ -53,7 +53,7 @@ if command -v certutil > /dev/null; then
   is "and it goes away again" "dhaal cert remove && for d in $HOME/.pki/nssdb $HOME/.mozilla/firefox/test.default; do ! certutil -L -d sql:\$d | grep -q Dhaal || exit 1; done; dhaal cert status | grep -q 'Other programs *do not'"
 fi
 if [ -x /usr/lib/dhaal/dhaal-app ]; then
-  /usr/lib/dhaal/dhaal-app > /dev/null 2>&1; is "a second start does not make a second copy" "[ \$(pgrep -xc dhaal-app) = 1 ]"
+  timeout 30 /usr/lib/dhaal/dhaal-app > /dev/null 2>&1; is "a second start does not make a second copy" "[ \$(pgrep -xc dhaal-app) = 1 ]"
   if command -v import > /dev/null; then sleep 3; import -window root "${SHOT:-/tmp/dhaal.png}"; fi
 fi
 kill -9 $pid; soon "killed: the setting comes back by itself" "back && ! dhaal status | grep -q 'leads to'" 30

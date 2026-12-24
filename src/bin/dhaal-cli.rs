@@ -167,7 +167,7 @@ mod cli {
         let (s, n) = (shield(dir), names());
         let how = |v: &Value| {
             let left = v["paused_until"].as_u64().unwrap_or(0).saturating_sub(stats::now());
-            if v["on"] != true { "off".to_string() } else if left > 0 { format!("paused for {} more", span(left.div_ceil(60))) } else if v["ready"] != true { "on, but still fetching its lists".into() } else { format!("on, {} rules", number(&v["rules"])) }
+            if v["on"] != true { "off".to_string() } else if left > 0 { format!("paused for {} more", span(left.div_ceil(60))) } else if v["ready"] != true { if v["lists_error"].is_string() { "on, but its lists could not be fetched yet. Is there a connection?" } else { "on, but still fetching its lists" }.into() } else { format!("on, {} rules", number(&v["rules"])) }
         };
         match &s {
             None => line("Shield", "not running"),
