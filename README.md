@@ -197,7 +197,7 @@ To try it without touching any Windows setting: `dhaal.exe --sandbox C:\some\fol
 | Use Dhaal for yourself, at school, in a charity or in a public office | Sell Dhaal, or a version of it that you changed |
 | Read the code and learn from it | Put Dhaal, or a part of it, into something you sell |
 | Change it and make your own version | Use it to make money or to run a business |
-| Share it for free, together with [the licence](LICENSE.md) and my name | Take my name off it |
+| Share it for free, together with [the licence](LICENSE.md) | Take my name off it |
 
 These are the main points. The exact rules are in the [PolyForm Noncommercial License 1.0.0](LICENSE.md), and those are the ones that count. The code is open for everyone to read, change and share. But because selling is not allowed, Dhaal is not "open source" in the strict sense of the word.
 
