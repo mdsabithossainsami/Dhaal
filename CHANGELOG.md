@@ -2,6 +2,19 @@
 
 Version numbers now tell the date: `26.12.24.4` is the 4th edition, of 24 December 2026.
 
+## Linux, first edition (26.12.24.4)
+
+Dhaal now runs on Linux: Ubuntu, Kali, Debian, Mint, Fedora, openSUSE, Arch and others, on ordinary PCs and on ARM. It has the same shield and window as on Windows, and on top of that:
+
+- **Covers programs that ignore the proxy**, through DNS: terminal tools, games, Snap and Flatpak apps
+- **Covers the home network**: phones and TVs can use the computer as their DNS server
+- **Puts the certificate into every browser by itself**, Snap and Flatpak ones included, after asking once
+- **Runs without a window**, on servers and small computers
+- **Commands for the terminal**, such as `dhaal status`, `dhaal pause 15m`, `dhaal allow example.com` and `dhaal doctor`
+- **Puts everything back** when it stops, crashes or is removed
+
+Nothing changes on Windows with this edition.
+
 ## 26.12.24.4
 
 **Safer**

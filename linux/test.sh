@@ -27,6 +27,7 @@ if [ "${1:-}" != inside ]; then
 fi
 
 if [ -x /usr/lib/dhaal/dhaal-app ]; then start() { /usr/lib/dhaal/dhaal-app "$@" > /tmp/dhaal-app.log 2>&1 & pid=$!; }; else start() { dhaal run > /tmp/dhaal-app.log 2>&1 & pid=$!; }; fi
+[ -x /usr/lib/dhaal/dhaal-app ] && is "what Firefox looks at is there" "gsettings get org.gnome.system.proxy mode"
 settings=; if command -v gsettings > /dev/null && gsettings get org.gnome.system.proxy mode > /dev/null 2>&1; then settings=1; gsettings set org.gnome.system.proxy autoconfig-url 'http://my.company/x.pac'; gsettings set org.gnome.system.proxy mode manual; fi
 back() { [ -z "$settings" ] || { [ "$(gsettings get org.gnome.system.proxy mode)" = "'manual'" ] && [ "$(gsettings get org.gnome.system.proxy autoconfig-url)" = "'http://my.company/x.pac'" ]; }; }
 
@@ -61,7 +62,7 @@ kill $pid; soon "ended by the system: the setting comes back" "back && ! kill -0
 is "nothing is left in the start-up folder" "[ ! -e $HOME/.config/autostart/dhaal-restore.desktop ] && [ ! -e $HOME/.config/environment.d/60-dhaal.conf ]"
 
 if [ -d /run/systemd/system ]; then
-  before=$(cat /etc/resolv.conf)
+  export before=$(cat /etc/resolv.conf)
   is "names: on" "dhaal dns on"
   soon "the name service has its lists" "dhaal status | grep -q 'covered through DNS, [0-9]'" 240
   soon "a tracker has no address" "getent ahostsv4 $tracker | grep -q '^0\.0\.0\.0'" 60
@@ -70,7 +71,7 @@ if [ -d /run/systemd/system ]; then
   start; soon "with the proxy at the same time" "dhaal status | grep -q 'leads to Dhaal'"
   is "allowed in the proxy means allowed there" "dhaal allow google-analytics.com && sleep 14 && [ \$(code -x http://127.0.0.1:$p https://$tracker/analytics.js) = 200/200 ] && ! getent ahostsv4 $tracker | grep -q '^0\.0\.0\.0'"
   is "and back" "dhaal unallow google-analytics.com && sleep 6 && getent ahostsv4 $tracker | grep -q '^0\.0\.0\.0'"
-  is "the doctor is happy" "dhaal doctor || [ \$(dhaal doctor 2>&1 | grep -c '^NO') = 0 ]"
+  is "the doctor is happy" "dhaal doctor"
   kill $pid
   sudo systemctl kill -s KILL dhaal-dns; soon "killed: names work all the same" "getent ahostsv4 github.com" 10
   soon "and it comes back" "dhaal status | grep -q 'covered through DNS, [0-9]'" 60
@@ -79,7 +80,7 @@ if [ -d /run/systemd/system ]; then
   if command -v dig > /dev/null; then soon "it answers there" "[ \$(dig +short +time=3 @$me $tracker | head -1) = 0.0.0.0 ] && dig +short +time=5 @$me github.com | grep -q '^[1-9]'"; fi
   is "home network: off" "dhaal lan off && dhaal status | grep -q 'Home network *not'"
   is "names: off" "dhaal dns off && ! systemctl is-active -q dhaal-dns && ! getent ahostsv4 $tracker | grep -q '^0\.0\.0\.0'"
-  is "the file with the name servers is the same" "[ \"\$(cat /etc/resolv.conf)\" = \"$before\" ] && ! grep -q dhaal /proc/self/mountinfo && [ ! -e /run/dhaal-net ]"
+  is "the file with the name servers is the same" "[ \"\$(cat /etc/resolv.conf)\" = \"\$before\" ] && ! grep -q dhaal /proc/self/mountinfo && [ ! -e /run/dhaal-net ]"
 fi
 [ $bad = 0 ] && echo "Everything works." || echo "$bad failed."
 exit $((bad > 0))

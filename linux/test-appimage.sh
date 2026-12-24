@@ -8,6 +8,7 @@ if [ "${2:-}" != inside ]; then
   export XDG_CURRENT_DESKTOP=GNOME NO_AT_BRIDGE=1 GDK_BACKEND=x11; unset WAYLAND_DISPLAY
   exec dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' bash "$0" "$a" inside
 fi
+gsettings set org.gnome.system.proxy mode none
 "$a" > /tmp/appimage.log 2>&1 & pid=$!
 for i in $(seq 1 60); do "$a" status | grep -q 'leads to Dhaal' && break; sleep 0.5; done
 "$a" status; sleep 6

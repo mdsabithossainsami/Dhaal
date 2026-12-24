@@ -169,7 +169,7 @@ fn started(pid: u32) -> Option<String> { fs::read_to_string(format!("/proc/{pid}
 pub fn start_watchdog() -> Result<()> {
     // The command line, because it is small and does not depend on the window's libraries.
     let mut c = Command::new(cli());
-    c.args(["--watchdog", &std::process::id().to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.args(["--watchdog", &std::process::id().to_string()]).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     unsafe { c.pre_exec(|| { libc::setsid(); Ok(()) }); }
     let mut child = c.spawn()?;
     std::thread::spawn(move || child.wait());

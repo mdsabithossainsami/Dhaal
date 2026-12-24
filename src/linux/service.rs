@@ -107,6 +107,11 @@ pub fn turn_off() -> Result<()> {
     systemctl(&["disable", "--now", UNIT]);
     // Again, in case the unit was gone already.
     unhook();
+    // A computer without names is the one thing that must not be left behind.
+    if systemctl(&["is-enabled", "--quiet", "systemd-resolved"]) {
+        for _ in 0..20 { if is_up("systemd-resolved") { break; } std::thread::sleep(Duration::from_millis(100)); }
+        if !is_up("systemd-resolved") { systemctl(&["reset-failed", "systemd-resolved"]); systemctl(&["start", "systemd-resolved"]); }
+    }
     for f in [format!("/etc/systemd/system/{UNIT}"), OWN.into()] { let _ = fs::remove_file(f); }
     systemctl(&["daemon-reload"]);
     Ok(())
@@ -177,7 +182,8 @@ pub fn hook() -> Result<()> {
     if resolved {
         put(RESOLVED, &format!("# Written by Dhaal while its name service runs.\n[Resolve]\nDNS={HERE}\nDomains=~.\n"))?;
         relabel(RESOLVED);
-        systemctl(&["--no-block", "reload-or-restart", "systemd-resolved"]);
+        // Waits for one that the last stop may have ordered, so that the new setting is certainly read.
+        refresh_resolved(&[]);
     }
     let through_resolved = resolved && (link.starts_with("/run/systemd/resolve") || before.contains("nameserver 127.0.0.53"));
     if !through_resolved {
@@ -201,6 +207,12 @@ pub fn hook() -> Result<()> {
     put(&format!("{STATE}/active"), "")
 }
 
+/// Has systemd-resolved read its settings. systemd refuses to start something many times in a row, which must not happen to this.
+fn refresh_resolved(how: &[&str]) {
+    systemctl(&["reset-failed", "systemd-resolved"]);
+    systemctl(&[how, &["reload-or-restart", "systemd-resolved"]].concat());
+}
+
 /// Fedora and its relatives look at labels too.
 fn relabel(file: &str) { if system::has("restorecon") { let _ = Command::new("restorecon").arg("-F").args(Path::new(file).parent()).arg(file).stderr(Stdio::null()).status(); } }
 
@@ -209,7 +221,7 @@ pub fn unhook() {
     join_everybody();
     let _ = fs::remove_file(format!("{STATE}/active"));
     // Without waiting: systemd lets it start only after this service has ended, and that waits for this hook.
-    if fs::remove_file(RESOLVED).is_ok() { systemctl(&["--no-block", "reload-or-restart", "systemd-resolved"]); }
+    if fs::remove_file(RESOLVED).is_ok() { refresh_resolved(&["--no-block"]); }
     if fs::remove_file(NM).is_ok() { systemctl(&["--no-block", "reload", "NetworkManager"]); }
     // Only our own cover, and as many as there may be.
     let link = fs::canonicalize(RESOLV).unwrap_or_else(|_| RESOLV.into());

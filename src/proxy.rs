@@ -93,7 +93,9 @@ async fn first_hop(c: Conn, req: Request<Incoming>) -> Answer {
         return handle(Conn { authority, ..c }, req).await;
     }
     // Windows and browsers fetch these two by themselves. A web page that asks only wants to find out whether Dhaal is here.
-    if ["sec-fetch-site", "origin", "referer"].iter().any(|n| req.headers().contains_key(*n)) || text(req.headers(), header::HOST).split(':').next() != Some("127.0.0.1") { return Ok(status(StatusCode::NOT_FOUND)); }
+    // `none`: no page asked, but the browser itself. Firefox says that when it fetches the proxy script.
+    let from_page = ["origin", "referer"].iter().any(|n| req.headers().contains_key(*n)) || req.headers().get_all("sec-fetch-site").iter().any(|v| v != "none");
+    if from_page || text(req.headers(), header::HOST).split(':').next() != Some("127.0.0.1") { return Ok(status(StatusCode::NOT_FOUND)); }
     if req.uri().path() == "/dhaal.pac" {
         let mut r = Response::new(full(pac(c.core.port.load(std::sync::atomic::Ordering::Relaxed))));
         r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-ns-proxy-autoconfig"));
@@ -1069,7 +1071,9 @@ mod tests {
         let (core, port, dir) = started("pac").await;
         let new = || async { TcpStream::connect(("127.0.0.1", port)).await.unwrap() };
         assert!(ask(&mut new().await, "GET /dhaal.pac").await.contains("FindProxyForURL"));
-        for sent in ["Sec-Fetch-Site: cross-site\r\n", "Origin: https://a.com\r\n", "Referer: https://a.com/\r\n"] { assert!(ask_with(&mut new().await, "GET /dhaal.pac", sent).await.contains(" 404 ")); }
+        // The way Firefox asks for it.
+        assert!(ask_with(&mut new().await, "GET /dhaal.pac", "Sec-Fetch-Dest: empty\r\nSec-Fetch-Mode: no-cors\r\nSec-Fetch-Site: none\r\n").await.contains("FindProxyForURL"));
+        for sent in ["Sec-Fetch-Site: none\r\nSec-Fetch-Site: cross-site\r\n", "Sec-Fetch-Site: same-origin\r\n", "Sec-Fetch-Site: cross-site\r\n", "Origin: https://a.com\r\n", "Referer: https://a.com/\r\n"] { assert!(ask_with(&mut new().await, "GET /dhaal.pac", sent).await.contains(" 404 ")); }
         drop(core);
         let _ = std::fs::remove_dir_all(dir);
     }

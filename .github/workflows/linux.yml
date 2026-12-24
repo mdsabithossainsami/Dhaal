@@ -75,7 +75,7 @@ jobs:
         with: { name: 'packages-${{ matrix.arch }}', path: dist }
       - run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends ./dist/Dhaal-linux-${{ matrix.arch }}.deb xvfb xauth imagemagick dbus dbus-x11 dnsutils gsettings-desktop-schemas dconf-gsettings-backend libayatana-appindicator3-1
+          sudo apt-get install -yq --no-install-recommends ./dist/Dhaal-linux-${{ matrix.arch }}.deb xvfb xauth imagemagick dbus dbus-x11 dnsutils libayatana-appindicator3-1
           SHOT=$PWD/window.png linux/test.sh
       - name: Removing it leaves nothing behind
         run: |

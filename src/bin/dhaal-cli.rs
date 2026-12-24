@@ -337,7 +337,9 @@ mod cli {
         if let Some(v) = &s {
             check(v["ready"] == true, "the filter lists are there", "Is there a connection? Then: dhaal update");
             check(system::is_on(v["port"].as_u64().unwrap_or(0) as u16), "the desktop sends its traffic through Dhaal", "Another program (a VPN, for example) may have changed the proxy setting. Off and on again helps: dhaal off; dhaal resume");
-            check(!system::wants_new_session(), "Chrome and its relatives know about it", "This desktop has no proxy setting of its own: sign out and in again once.");
+            // No fault, and nothing that Dhaal could do about it.
+            if system::wants_new_session() { println!("--  this desktop has no proxy setting of its own\n      For Chrome and its relatives, sign out and in again once."); }
+            if system::has("firefox") || system::has("firefox-esr") { check(system::has("gsettings"), "Firefox can be told about it", "Install the program `gsettings` (libglib2.0-bin on Debian and its relatives, glib2-tools on openSUSE)"); }
             check(system::has("certutil"), "the program that gives browsers a certificate is there", roots::certutil_help());
             if v["https"] == true { check(roots::contain(&fs::read(dir.join("ca.cer")).unwrap_or_default()), "your browsers have the certificate", "dhaal cert install"); }
         }

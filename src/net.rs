@@ -47,11 +47,9 @@ impl Refused {
 /// Does the server's certificate come from somebody unknown, or is one missing in between?
 #[cfg(target_os = "linux")]
 pub fn unknown_issuer(e: &(dyn std::error::Error + 'static)) -> bool {
-    std::iter::successors(Some(e), |e| e.source()).any(|e| {
-        // The network library hides it inside an I/O error, which does not give it away as its source.
-        let e = e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref()).map_or(e, |e| e as _);
-        matches!(e.downcast_ref(), Some(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)))
-    })
+    // The network library hides it inside I/O errors, which do not give it away as their source.
+    fn inside<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a (dyn std::error::Error + 'static)> { match e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref()) { Some(e) => Some(e), None => e.source() } }
+    std::iter::successors(Some(e), |e| inside(*e)).any(|e| matches!(e.downcast_ref(), Some(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer))))
 }
 
 /// The old kind of address that a new one may carry inside it. Written that way, it would slip past a check.
@@ -268,6 +266,14 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notices_a_missing_link_in_the_chain() {
+        let of = |e| std::io::Error::other(std::io::Error::other(rustls::Error::InvalidCertificate(e)));
+        assert!(unknown_issuer(&of(rustls::CertificateError::UnknownIssuer)));
+        assert!(!unknown_issuer(&of(rustls::CertificateError::Expired)));
+    }
 
     #[test]
     fn a_web_page_cannot_reach_into_the_home_network() {

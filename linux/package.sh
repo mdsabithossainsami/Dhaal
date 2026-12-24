@@ -31,13 +31,12 @@ size=$(du -sk "$root" | cut -f1)
 # --- Debian, Ubuntu, Mint, Kali
 is "$base.deb"
 d=$tmp/deb; cp -a "$root" "$d"; mkdir "$d/DEBIAN"
-if [ -n "$app" ]; then need="libc6 (>= 2.35), libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, libnss3-tools, pkexec | policykit-1"; more="libayatana-appindicator3-1, zenity"; else need="" more="libnss3-tools"; fi
+if [ -n "$app" ]; then need="libc6 (>= 2.35), libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, libglib2.0-bin, gsettings-desktop-schemas, libnss3-tools, pkexec | policykit-1"; more="libayatana-appindicator3-1, zenity"; else need="" more="libnss3-tools"; fi
 { echo "Package: $name"; echo "Version: $version"; echo "Architecture: $deb"; echo "Maintainer: $mail"; echo "Installed-Size: $size"
   [ -z "$need" ] || echo "Depends: $need"
   [ -n "$app" ] && echo "Recommends: $more" || echo "Suggests: $more"
   echo "Conflicts: $other"; echo "Replaces: $other"; echo "Section: net"; echo "Priority: optional"; echo "Homepage: $url"; echo "Description: $about"
   echo " Runs on this computer only. The \`dhaal\` command can also cover programs that"; echo " ignore the proxy, and a whole home network, through DNS."; } > "$d/DEBIAN/control"
-[ -z "$app" ] || echo /etc/profile.d/dhaal.sh > "$d/DEBIAN/conffiles"
 printf '#!/bin/sh\nset -e\nif [ "$1" = configure ]; then /usr/bin/dhaal refresh || true; fi\n' > "$d/DEBIAN/postinst"
 printf '#!/bin/sh\nset -e\nif [ "$1" = remove ]; then /usr/bin/dhaal purge || true; fi\n' > "$d/DEBIAN/prerm"
 chmod 755 "$d/DEBIAN/postinst" "$d/DEBIAN/prerm"
@@ -45,7 +44,7 @@ dpkg-deb --root-owner-group -Zxz -b "$d" "$out/$base.deb" > /dev/null
 
 # --- Fedora, openSUSE, RHEL and its relatives
 is "$base.rpm"
-if [ -n "$app" ]; then need="Requires: libwebkit2gtk-4.1.so.0()(64bit), libgtk-3.so.0()(64bit), libc.so.6(GLIBC_2.35)(64bit), /usr/bin/certutil, /usr/bin/pkexec
+if [ -n "$app" ]; then need="Requires: libwebkit2gtk-4.1.so.0()(64bit), libgtk-3.so.0()(64bit), libc.so.6(GLIBC_2.35)(64bit), /usr/bin/gsettings, gsettings-desktop-schemas, /usr/bin/certutil, /usr/bin/pkexec
 Recommends: libayatana-appindicator3.so.1()(64bit), zenity"; else need="Suggests: /usr/bin/certutil"; fi
 cat > "$tmp/spec" <<SPEC
 Name: $name
@@ -75,7 +74,7 @@ if [ \$1 = 0 ]; then /usr/bin/dhaal purge || :; fi
 %attr(755,root,root) /usr/bin/dhaal
 /usr/lib/dhaal
 /usr/share/doc/$name
-$([ -z "$app" ] || printf '%s\n' /usr/share/applications/dhaal.desktop /usr/share/icons/hicolor/256x256/apps/dhaal.png '%config /etc/profile.d/dhaal.sh')
+$([ -z "$app" ] || printf '%s\n' /usr/share/applications/dhaal.desktop /usr/share/icons/hicolor/256x256/apps/dhaal.png /etc/profile.d/dhaal.sh)
 SPEC
 rpmbuild --quiet --target "$arch" --define "_topdir $tmp/rpm" -bb "$tmp/spec" 2>&1 | grep -v '^$' || true
 cp "$tmp"/rpm/RPMS/"$arch"/*.rpm "$out/$base.rpm"
@@ -83,7 +82,7 @@ cp "$tmp"/rpm/RPMS/"$arch"/*.rpm "$out/$base.rpm"
 # --- Arch, Manjaro, EndeavourOS
 is "$base.pkg.tar.zst"
 { echo "pkgname = $name"; echo "pkgbase = $name"; echo "pkgver = $version-1"; echo "pkgdesc = $about"; echo "url = $url"; echo "builddate = $SOURCE_DATE_EPOCH"; echo "packager = $mail"; echo "size = $((size * 1024))"; echo "arch = $arch"; echo "license = custom:PolyForm-Noncommercial-1.0.0"; echo "conflict = $other"
-  if [ -n "$app" ]; then printf 'depend = %s\n' webkit2gtk-4.1 gtk3 nss polkit; echo "optdepend = libayatana-appindicator: the icon by the clock"; echo "backup = etc/profile.d/dhaal.sh"; else echo "optdepend = nss: to give browsers the certificate"; fi; } > "$root/.PKGINFO"
+  if [ -n "$app" ]; then printf 'depend = %s\n' webkit2gtk-4.1 gtk3 glib2 gsettings-desktop-schemas nss polkit; echo "optdepend = libayatana-appindicator: the icon by the clock"; else echo "optdepend = nss: to give browsers the certificate"; fi; } > "$root/.PKGINFO"
 printf 'post_install() { /usr/bin/dhaal refresh || true; }\npost_upgrade() { /usr/bin/dhaal refresh || true; }\npre_remove() { /usr/bin/dhaal purge || true; }\n' > "$root/.INSTALL"
 (cd "$root" && tar --owner=0 --group=0 --numeric-owner -cf - .PKGINFO .INSTALL $([ -z "$app" ] || echo etc) usr | zstd -q -19 -f -o "$out/$base.pkg.tar.zst")
 rm "$root/.PKGINFO" "$root/.INSTALL"

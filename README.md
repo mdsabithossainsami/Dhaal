@@ -3,18 +3,20 @@
 </p>
 
 <p align="center">
-  <b>Windows 10 / 11</b> &nbsp;·&nbsp; free &nbsp;·&nbsp; no account &nbsp;·&nbsp; runs entirely on your PC
+  <b>Windows 10 / 11</b> &nbsp;·&nbsp; <b>Linux</b> &nbsp;·&nbsp; free &nbsp;·&nbsp; no account &nbsp;·&nbsp; runs entirely on your PC
 </p>
 
 <p align="center">
   <a href="../../releases/latest/download/Dhaal-Setup.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-0F6B4A?style=for-the-badge" alt="Download for Windows" height="42"></a>
+  &nbsp;
+  <a href="#-linux"><img src="https://img.shields.io/badge/Get%20it%20for%20Linux-1F2937?style=for-the-badge&logo=linux&logoColor=white" alt="Get it for Linux" height="42"></a>
 </p>
 
 <p align="center">
   <a href="#-install-in-one-minute">How to install</a>
   &nbsp;·&nbsp; <a href="#-a-look-inside">Pictures</a>
   &nbsp;·&nbsp; <a href="#-is-it-safe">Is it safe?</a>
-  &nbsp;·&nbsp; <a href="PRIVACY.md">Privacy</a>
+  &nbsp;·&nbsp; <a href="#-linux">Linux</a>
   &nbsp;·&nbsp; <a href="CHANGELOG.md">What changed</a>
 </p>
 
@@ -137,12 +139,54 @@ The web traffic of your browsers and of most apps passes through Dhaal first. It
 
 To remove Dhaal, use **Windows Settings → Apps**. It puts the network setting back and takes the certificate away.
 
+## 🐧 Linux
+
+The same shield, the same window, and a few things that only Linux gets. Pick the file for your system from [**Releases**](../../releases/latest):
+
+| Your system | File | Install it with |
+|:--|:--|:--|
+| Ubuntu 22.04+, **Kali**, Debian 12+, Mint 21+, Pop!_OS, Zorin | `Dhaal-linux-x86_64.deb` | `sudo apt install ./Dhaal-linux-x86_64.deb` |
+| Fedora, openSUSE Tumbleweed | `Dhaal-linux-x86_64.rpm` | `sudo dnf install ./Dhaal-linux-x86_64.rpm`<br>`sudo zypper install --allow-unsigned-rpm ./Dhaal-linux-x86_64.rpm` |
+| Arch, Manjaro, EndeavourOS | `Dhaal-linux-x86_64.pkg.tar.zst` | `sudo pacman -U Dhaal-linux-x86_64.pkg.tar.zst` |
+| Other desktops | `Dhaal-linux-x86_64.AppImage` | make it executable and start it |
+| Servers, and older or smaller systems | `Dhaal-server-linux-x86_64.…` | the same way; the `.tar.gz` holds one program that runs anywhere |
+
+For a Raspberry Pi and other ARM computers (64 bit), take the files with `aarch64` in their name.
+
+**What only Linux has**
+
+- **Cover every program (DNS).** Terminal tools, games, Snap and Flatpak apps often ignore the proxy setting. With one switch they are covered too: known ad, tracker and malware servers simply have no address any more
+- **Cover the home network.** Enter this computer in your router as DNS server, and phones and TVs are protected as well
+- **The certificate goes into every browser by itself**: Chrome, Brave, Edge, Firefox and their relatives, also as Snap or Flatpak. You are asked once
+- **No window needed.** `dhaal run` or `dhaal service on`, for servers and small computers
+- **Commands for everything:**
+
+```bash
+dhaal status              # is it on, and what covers what
+dhaal pause 15m           # and: dhaal resume
+dhaal allow example.com   # nothing is blocked on this website
+dhaal stats week
+dhaal log                 # what is being blocked, as it happens
+dhaal dns on              # cover every program (asks for your password)
+dhaal lan on              # cover the home network
+dhaal doctor              # something is wrong? this looks for the reason
+```
+
+**It never leaves you without internet.** The changes for DNS live in memory only. If Dhaal stops, crashes or the computer restarts without it, the settings from before are back by themselves. Removing the package puts back the proxy setting and DNS, and takes the certificate out of your browsers.
+
+Good to know:
+
+- On **Xfce** (Kali's usual desktop), i3, Sway and others without a proxy setting of their own, sign out and in again once. Firefox is covered at once; Chrome and its relatives see the shield only after that.
+- DNS can only block a whole server. Ads inside pages and on YouTube need the browser to go through the shield, with the certificate.
+- If `systemd-resolved` is set to encrypted DNS only, `dhaal dns on` refuses, because it would make your DNS less private.
+- The icon by the clock needs a library for app indicators; on GNOME it also needs an extension. Without it, open Dhaal from the menu.
+
 ## 🔒 Is it safe?
 
 A fair question, because an ad blocker for the whole PC sits in a sensitive place. So here is exactly how it works:
 
 - **Everything happens on your PC.** There is no account and no Dhaal server. Nothing about you is sent anywhere.
-- **The certificate is made on your own PC**, is different on every PC, and its key is locked with Windows encryption. It lets Dhaal open encrypted pages in memory, take out the ads and close them again.
+- **The certificate is made on your own PC**, is different on every PC, and its key is locked with Windows encryption (on Linux: readable by your user account only). It lets Dhaal open encrypted pages in memory, take out the ads and close them again.
 - **Bank, bKash, Nagad, payment, password and government sites stay sealed.** Four checks stand behind that:
   1. a built-in list of more than 300 names, the banks of Bangladesh I could find among them, and the sites you add yourself
   2. names that say what they are, such as `…bank.com`, `pay.…` or `….gov.bd`
@@ -154,12 +198,10 @@ A fair question, because an ad blocker for the whole PC sits in a sensitive plac
 - **An update is installed only if it carries the signature of Dhaal's own key.**
 - **You don't have to take my word for it.** The whole source code is here. Start with [sensitive.rs](src/sensitive.rs) (what is never opened), [ca.rs](src/ca.rs) (the certificate) and [proxy.rs](src/proxy.rs) (what happens to your traffic).
 
-What is saved, for how long, and when Dhaal goes online: [PRIVACY](PRIVACY.md).
-
 ## 🧪 What it cannot do...
 
 - **No blocker catches 100%.** Websites change every day, and an ad may slip through until the filters catch up.
-- Apps that ignore the Windows proxy setting, and some Microsoft Store apps, are outside the shield.
+- Apps that ignore the Windows proxy setting, and some Microsoft Store apps, are outside the shield. On Linux, `dhaal dns on` covers such apps too.
 - On sites that check for robots (Cloudflare and similar), some ads inside the page may stay.
 - **It does not replace an antivirus.** Dhaal stops known dangerous servers and some tricks on the way in. It does not look into the files on your PC, and it does not see programs that go around the Windows proxy setting. Keep Windows Security on.
 - It was tested on **one Windows 11 PC with the Brave browser**. Windows 10, Chrome, Edge and Firefox are not tested yet. If something does not work, [tell me](../../issues/new).
@@ -178,7 +220,7 @@ Dhaal is not connected to any of these projects. A big thank you to everyone who
 <details>
 <summary><b>Build it yourself</b></summary>
 
-You need Windows, [Rust](https://rustup.rs) with the Visual Studio C++ build tools, and Inno Setup 6.6 or newer for the installer.
+**Windows:** you need [Rust](https://rustup.rs) with the Visual Studio C++ build tools, and Inno Setup 6.6 or newer for the installer.
 
 ```powershell
 cargo test --features app --lib --bin dhaal
@@ -187,6 +229,14 @@ ISCC.exe installer\dhaal.iss
 ```
 
 To try it without touching any Windows setting: `dhaal.exe --sandbox C:\some\folder`
+
+**Linux:** you need Rust, `cmake`, a C compiler and the development files of `webkit2gtk-4.1` and `gtk3`. [linux.yml](.github/workflows/linux.yml) shows every step.
+
+```bash
+cargo test --features app --lib --bin dhaal --bin dhaal-cli
+cargo build --release --bin dhaal-cli && cargo build --release --features app --bin dhaal
+linux/package.sh x86_64 dist target/release/dhaal-cli target/release/dhaal
+```
 
 </details>
 
@@ -212,8 +262,8 @@ An idea, a problem, a question about an update? Write to **mr.sabit.hosen.sami@p
 | [src](src) | **The shield**: network, filters, certificate, history, updates |
 | [ui](ui) | **The window**: pages, themes, the turning flower |
 | [inject](inject) | The small script that hides ads inside pages |
-| [installer](installer) | The setup program |
+| [installer](installer) | The setup program for Windows |
+| [linux](linux) | The packages for Linux, and the script that tries them on every distribution |
 | [release.ps1](release.ps1) | Builds, signs and publishes a new version |
-| [PRIVACY.md](PRIVACY.md) | What is saved, and when Dhaal goes online |
 | [CREDITS.md](CREDITS.md) | The projects behind it |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
