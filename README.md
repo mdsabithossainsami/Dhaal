@@ -156,7 +156,7 @@ A fair question, because an ad blocker for the whole PC sits in a sensitive plac
 
 What is saved, for how long, and when Dhaal goes online: [PRIVACY](PRIVACY.md).
 
-## 🧪 What it cannot do
+## 🧪 What it cannot do...
 
 - **No blocker catches 100%.** Websites change every day, and an ad may slip through until the filters catch up.
 - Apps that ignore the Windows proxy setting, and some Microsoft Store apps, are outside the shield.
