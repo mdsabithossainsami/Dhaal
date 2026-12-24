@@ -4,7 +4,7 @@ Please do not write it in a public issue. Send an email to **mr.sabit.hosen.sami
 
 ## What Dhaal protects, and what it does not
 
-- It stops known malware, phishing and scam servers, and warns about addresses and downloads that pretend to be something else. It is **not an antivirus**: it does not look into files on the PC, and a program can go around the Windows proxy setting.
+- It stops known malware, phishing and scam servers, and warns about addresses and downloads that pretend to be something else. It is **not an antivirus**: it does not look into files on the PC, and a program can go around the proxy setting.
 - Bank, payment, sign-in and government sites stay sealed ([sensitive.rs](src/sensitive.rs)).
 - Dhaal's certificate is not valid for the banks, payment and government sites on the built-in list ([ca.rs](src/ca.rs)). It has no such limit for sign-in, password and health sites, such as Google's sign-in, Bitwarden or Proton: Dhaal does not open the ones on its list, but a stolen key could be misused for them.
 - The key of the certificate is encrypted for your Windows account. A program that already runs with your account could still get at it.

@@ -62,7 +62,7 @@ It worked. So I thought: why keep it to myself? Now it is for everyone, free.
 | ☣️ **Less risk of a virus** | Stops known malware, phishing and scam servers in every app, warns about addresses that pretend to be another site, and about downloads such as `bill.pdf.exe` |
 | 🏦 **Banks stay private** | Dhaal keeps out of bank, bKash, Nagad, payment and sign-in sites. [Here is how](#-is-it-safe) |
 | 🎛️ **You decide** | Turn the shield off for one site, one app, 15 minutes or completely, with one click |
-| 🎨 **Seven looks** | Four glass themes, a deep black one, a clean white one, or the same as Windows |
+| 🎨 **Seven looks** | Four glass themes, a deep black one, a clean white one, or the same as your system |
 | 🔄 **Updates by itself** | New versions and fresh filters arrive without you doing anything |
 | 🌐 **Two languages** | English and বাংলা |
 
@@ -100,7 +100,7 @@ It worked. So I thought: why keep it to myself? Now it is for everyone, free.
 <p align="center">
   <img src="images/themes.jpg" alt="Six themes: Aurora, Frost, Dusk and Ember glass, Midnight and Daylight" width="100%">
 </p>
-<p align="center"><sub>The seventh one follows Windows: light by day, dark by night, if yours does.</sub></p>
+<p align="center"><sub>The seventh one follows your system: light by day, dark by night, if yours does.</sub></p>
 
 ### 🌐 বাংলাতেও আছে
 
@@ -138,7 +138,7 @@ The web traffic of your browsers and of most apps passes through Dhaal first. It
 </p>
 <p align="center"><sub>Said no during setup? The app explains it again, and you can change your mind any time.</sub></p>
 
-To remove Dhaal, use **Windows Settings → Apps**. It puts the network setting back and takes the certificate away.
+To remove Dhaal, use **Windows Settings → Apps**, or your package manager on Linux. It puts the network setting back and takes the certificate away.
 
 ## 🐧 Linux
 
@@ -205,9 +205,9 @@ What is saved, for how long, and when Dhaal goes online: [PRIVACY](PRIVACY.md).
 ## 🧪 What it cannot do...
 
 - **No blocker catches 100%.** Websites change every day, and an ad may slip through until the filters catch up.
-- Apps that ignore the Windows proxy setting, and some Microsoft Store apps, are outside the shield. On Linux, `dhaal dns on` covers such apps too.
+- Apps that ignore the proxy setting of Windows or Linux, and some Microsoft Store apps, are outside the shield. On Linux, `dhaal dns on` covers such apps too.
 - On sites that check for robots (Cloudflare and similar), some ads inside the page may stay.
-- **It does not replace an antivirus.** Dhaal stops known dangerous servers and some tricks on the way in. It does not look into the files on your PC, and it does not see programs that go around the Windows proxy setting. Keep Windows Security on.
+- **It does not replace an antivirus.** Dhaal stops known dangerous servers and some tricks on the way in. It does not look into the files on your PC, and it does not see programs that go around the proxy setting. On Windows, keep Windows Security on.
 - If something does not work, [tell me](../../issues/new).
 
 Dhaal is given as it is, without any guarantee.
