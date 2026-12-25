@@ -398,7 +398,7 @@ impl Dns {
             let hidden = names.iter().find_map(|n| self.catch(n)).or_else(|| {
                 if sensitive::is_known(&q.name) || self.core.site_off(&q.name) { return None; }
                 let shield = self.core.shield();
-                ips.iter().find_map(|ip| Some(Verdict { category: Category::Malware, rule: ip.to_string(), list: shield.bad_network(*ip)?, redirect: None }))
+                ips.iter().find_map(|ip| Some(Verdict { category: Category::Malware, rule: ip.to_string(), list: shield.bad_network(*ip)?, redirect: None, disguised: false }))
             });
             if let Some(v) = hidden { self.count(from, &q.name, &v); return Some(nowhere()); }
             if q.kind == A { self.core.stats.plain(&who(from)); }
