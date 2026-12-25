@@ -52,6 +52,12 @@ pub fn newer(there: &str, here: &str) -> bool { matches!((numbers(there), number
 /// The version in a release's title, "Dhaal 26.12.5". Without one, its number has to do.
 fn shown(title: Option<&str>, number: &str) -> String { title.and_then(|t| t.trim().strip_prefix("Dhaal ")).filter(|v| numbers(v).is_some()).unwrap_or(number).to_string() }
 
+/// What changed, out of the text of a release. Under the line on the release page stands which file is for whom, and who has Dhaal needs none of that.
+fn changes(body: &str) -> String {
+    let what: Vec<&str> = body.lines().take_while(|l| l.trim_end() != "---").collect();
+    what.join("\n").trim().chars().take(4000).collect()
+}
+
 /// What is signed: the number belongs to it, so an old release cannot be passed off as a new one.
 pub fn statement(version: &str, file: &[u8]) -> String {
     let hash: String = digest::digest(&digest::SHA256, file).as_ref().iter().map(|b| format!("{b:02x}")).collect();
@@ -98,7 +104,7 @@ impl Updater {
         {
             let mut s = self.state.lock();
             if s.ready && s.number.as_ref() == Some(&number) { return Ok(()); }
-            (s.version, s.number, s.notes, s.ready) = (Some(shown(r.name.as_deref(), &number)), Some(number.clone()), r.body.unwrap_or_default().chars().take(4000).collect(), false);
+            (s.version, s.number, s.notes, s.ready) = (Some(shown(r.name.as_deref(), &number)), Some(number.clone()), changes(&r.body.unwrap_or_default()), false);
         }
         let Some(name) = name.filter(|_| fetch) else { return Ok(()) };
         let url = |n: &str| r.assets.iter().find(|a| a.name == n).map(|a| a.browser_download_url.clone()).with_context(|| format!("the release has no {n}"));
@@ -209,6 +215,13 @@ mod tests {
         assert_eq!((shown(Some("Dhaal 26.12.5"), "26.12.25"), shown(Some("Something else"), "26.12.25"), shown(None, "1.2.3")), ("26.12.5".into(), "26.12.25".into(), "1.2.3".into()));
         assert!(newer("v26.12.24.5", "26.12.24.4") && newer("v26.12.25", "26.12.24.9") && newer("v27.1.1", "26.12.24.4"));
         for v in ["0.2.0", "v0.1.9", "nightly", "1.2", "1.2.3.4.5", "1.2.3.x", ""] { assert!(!newer(v, "0.2.0"), "{v}"); }
+    }
+
+    #[test]
+    fn only_the_changes_are_shown() {
+        assert_eq!(changes("- One\r\n- Two --- and more\r\n\r\n---\r\n\r\n## Which file is for me?\r\n| a | b |"), "- One\n- Two --- and more");
+        assert_eq!((changes("- One\n- Two"), changes("")), ("- One\n- Two".into(), String::new()));
+        assert_eq!(changes(&"ঢ".repeat(5000)).chars().count(), 4000);
     }
 
     #[test]
