@@ -332,6 +332,9 @@ function summary(o) {
 const summaryCard = () => h('section.card', {}, h('div.head', {}, h('div', {}, h('h2', {}, t('summary')), h('p.dim.small', {}, t('summary_sub')))), h('div', { id: 'sum' }));
 const drawSummary = o => keep($('sum'), JSON.stringify([o.apps.map(a => [a.id, a.ads, a.trackers]), o.sites.slice(0, 40), companies(o)[0], S.lang]), () => [summary(o)]);
 
+/// Without the apps that the user does not want to see here.
+const shown = o => ({ ...o, apps: o.apps.filter(a => !a.quiet) });
+
 async function home(fresh) {
   if (fresh || !$('history')) {
     // The shield itself stays, so that its flower does not start over.
@@ -351,7 +354,7 @@ async function home(fresh) {
   notes();
   const first = !lastSeq, more = await pull();
   if (theStage && !first) theStage.caught(more.filter(e => e.blocked).map(e => e.category));
-  const of = range, o = await call('overview', span());
+  const of = range, o = shown(await call('overview', span()));
   if (page !== 'home' || of !== range || !$('total')) return;
   showTotal(o, of);
   drawHistory(o);
@@ -382,7 +385,7 @@ async function apps(fresh) {
   if (page !== 'apps' || !$('rows')) return;
   const list = o.apps.filter(a => a.name.toLowerCase().includes(query));
   keep($('rows'), JSON.stringify([list, S.lang]), () => list.length ? list.map(a => h('tr', { tabindex: '0', onclick: () => openApp(a), onkeydown: e => { if (e.key === 'Enter') openApp(a); } },
-    h('td', {}, h('div.who', {}, icon(a.path, a.name), h('span', { title: a.path }, a.name))), h('td.num', {}, n(a.trackers)), h('td.num', {}, n(a.ads)), h('td.num', {}, n(a.annoyances + a.malware)), h('td.num', {}, n(caught(a))), h('td.num', {}, h('b', {}, n(a.blocked))), h('td.num.dim', {}, n(a.requests))))
+    h('td', {}, h('div.who', {}, icon(a.path, a.name), h('span', { title: a.path }, a.name), a.quiet ? h('span.dim.small', {}, t('ct_badge')) : null)), h('td.num', {}, n(a.trackers)), h('td.num', {}, n(a.ads)), h('td.num', {}, n(a.annoyances + a.malware)), h('td.num', {}, n(caught(a))), h('td.num', {}, h('b', {}, n(a.blocked))), h('td.num.dim', {}, n(a.requests))))
     : [h('tr', {}, h('td.empty', { colSpan: 7 }, t(query ? 'no_match' : 'none_yet')))]);
 }
 
@@ -419,7 +422,7 @@ async function days(fresh) {
       h('section.card', {}, h('table.days', {}, h('thead', {}, h('tr', {}, h('th', {}, t('day')), h('th'), ['tracker', 'ad', 'others', 'blocked'].map(k => h('th.num', {}, t(k))))), h('tbody', { id: 'rows' }))), summaryCard()));
   }
   const count = longRun ? 90 : 30, day = i => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i); return d; }, since = day(count - 1) / 1000;
-  const o = await call('overview', { since, step: 86400 });
+  const o = shown(await call('overview', { since, step: 86400 }));
   if (page !== 'history' || !$('rows')) return;
   const by = new Map(o.series.map(b => [Math.round((b.at - since) / 86400), b])), list = [];
   for (let i = 0; i < count; i++) { const b = by.get(count - 1 - i); if (b && b.requests) list.push({ ...b, i }); }
@@ -437,7 +440,7 @@ async function days(fresh) {
 
 /// Everything known about one day, or about the whole time shown.
 async function openDays(since, until, name) {
-  const d = $('drawer'), o = await call('overview', { since, until, step: 86400 }), apps = o.apps.filter(caught), co = companies(o);
+  const d = $('drawer'), o = shown(await call('overview', { since, until, step: 86400 })), apps = o.apps.filter(caught), co = companies(o);
   const part = (title, items) => items.length ? h('section', {}, h('h2', {}, title), h('div.items', {}, items)) : null;
   d.replaceChildren(...[
     h('div.top', {}, h('h1', {}, name), h('button.x', { 'aria-label': t('close'), onclick: () => d.close() }, '×')),
@@ -450,8 +453,29 @@ async function openDays(since, until, name) {
 }
 const servers = list => h('table', {}, h('tbody', {}, list.map(y => h('tr', {}, h('td', {}, h('div.host', {}, y.host), h('div.dim.small', {}, y.company || t('unknown_co'))), h('td', {}, h('span.kind.small', {}, h('i.dot.' + y.category), t(y.category))), h('td.num', {}, n(y.seen))))));
 
+const inWords = sec => new Intl.NumberFormat(loc(), { style: 'unit', unitDisplay: 'long', ...(sec % 3600 === 0 ? { unit: 'hour' } : sec % 60 === 0 ? { unit: 'minute' } : { unit: 'second' }) }).format(sec % 3600 === 0 ? sec / 3600 : sec % 60 === 0 ? sec / 60 : sec);
+
+/// How the tries of one app are counted when it does not stop asking. What is blocked stays the same.
+function counting(a, now) {
+  const how = now === 'quiet' ? 'quiet' : now ? Object.keys(now)[0] : 'every', v = now && now[how];
+  const put = async c => { if (await set('count', [a.id, c]) && c === 'quiet') { feed = []; lastSeq = 0; } openApp(a); };
+  const pick = k => put(k === 'every' ? null : k === 'quiet' ? 'quiet' : { [k]: k === 'once' ? 60 : 100 });
+  const sizes = { once: [10, 60, 600, 3600], one_in: [10, 100, 1000] }[how];
+  const own = sizes && h('input.own', { type: 'number', min: how === 'once' ? '1' : '2', max: how === 'once' ? '86400' : '1000000', value: String(v), 'aria-label': t(how === 'once' ? 'ct_own_s' : 'ct_own_n'), title: t(how === 'once' ? 'ct_own_s' : 'ct_own_n'),
+    onchange: e => { const w = Math.round(+e.target.value); if (w > 0) put({ [how]: w }); else e.target.value = v; } });
+  return h('section', {}, h('h2', {}, t('again_h')), seg(['every', 'once', 'one_in', 'quiet'].map(k => [k, t('ct_' + k)]), how, k => k !== how && pick(k)),
+    sizes ? h('div.row', {}, seg(sizes.map(w => [w, how === 'once' ? inWords(w) : n(w)]), v, w => put({ [how]: w })), own, how === 'once' ? h('span.small.dim', {}, t('seconds')) : null) : null,
+    h('p.dim.small', {}, t(`ct_${how}_sub`, how === 'once' ? inWords(v) : n(v || 0)) + (how === 'every' ? '' : ' ' + t('ct_same'))),
+    caught(a) ? h('button.link', { onclick: async () => {
+      if (!await ask(t('ct_zero_q', a.name), t('wipe_q_sub'), t('reset'))) return;
+      try { await call('forget_app', { id: a.id }); toast(t('ct_zero_done')); } catch (e) { return toast(t('failed', e)); }
+      draw(); openApp({ ...a, ads: 0, trackers: 0, malware: 0, annoyances: 0, blocked: 0 });
+    } }, t('ct_zero')) : null);
+}
+
 async function openApp(a) {
   const d = $('drawer'), x = await call('app_detail', { id: a.id, since: span().since });
+  if (x.row) a = x.row;
   const mode = x.mode || x.default;
   const some = (...k) => k.filter(Boolean);
   const pick = async m => { await set('app', [a.id, m === x.default ? null : m]); openApp(a); };
@@ -459,6 +483,7 @@ async function openApp(a) {
     h('div.top', {}, h('div.who', {}, icon(a.path, a.name), h('h1', {}, a.name)), h('button.x', { 'aria-label': t('close'), onclick: () => d.close() }, '×')),
     h('div.stats3', {}, [['sent', caught(a)], ['blocked', a.blocked], ['servers', new Set(x.hosts.map(y => y.host)).size]].map(([k, v]) => h('div', {}, h('b', {}, n(v)), h('span.dim.small', {}, t(k))))),
     a.id === 'unknown' ? null : h('section', {}, h('h2', {}, t('mode')), seg([['deep', t('deep')], ['light', t('light')], ['off', t('mode_off')]], mode, pick), h('p.dim.small', {}, t({ deep: 'deep_sub', light: 'light_sub', off: 'mode_off_sub' }[mode]))),
+    counting(a, x.counting),
     x.refused.length ? h('section', {}, h('p.dim', {}, t('refused', n(x.refused.length))), h('button.link', { onclick: async () => { await set('retry', a.id); openApp(a); } }, t('retry'))) : null,
     h('section', {}, h('h2', {}, t('who_app')), x.hosts.length ? servers(x.hosts) : h('p.empty', {}, t('none_yet')))));
   if (!d.open) d.showModal();
@@ -509,7 +534,7 @@ function filters(fresh) {
   $('main').replaceChildren(h('div.page', {},
     h('div.top', {}, h('h1', {}, t('filters')), h('button.btn', { disabled: S.lists.updating, onclick: update }, t(S.lists.updating ? 'updating' : 'update_now'))),
     h('section.card', {}, h('h2', {}, t('lists')), h('p.dim', {}, t('lists_sub')), S.lists.error ? h('p.small.host', {}, S.lists.error) : null,
-      S.sources.map(l => opt(l.name, null, h('div.row', {}, h('span.kind.small.dim', {}, h('i.dot.' + l.category), t(l.category) + (l.core ? ' · ' + t('needed') : '')), sw(l.on, l.name, v => set('list', [l.id, v]), l.core))))),
+      S.sources.map(l => opt(l.name, l.id === 'threats-full' ? t('tif_sub') : null, h('div.row', {}, h('span.kind.small.dim', {}, h('i.dot.' + l.category), t(l.category) + (l.core ? ' · ' + t('needed') : '')), sw(l.on, l.name, v => set('list', [l.id, v]), l.core))))),
     sites(t('sites'), t('sites_sub'), S.sites_off, 'site'),
     h('section.card', {}, h('h2', {}, t('custom')), h('p.dim', {}, t('custom_sub')), rules, h('div.row', {}, h('button.btn', { onclick: async () => { if (await set('custom', rules.value)) toast(t('saved')); } }, t('save'))))));
 }

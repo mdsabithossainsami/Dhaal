@@ -115,7 +115,7 @@ It worked. So I thought: why keep it to myself? Now it is for everyone, free.
   <img src="images/how.svg" alt="Your browsers and apps ask for a page; Dhaal, on your PC, stops ads and trackers, lets the rest through, and cuts out ads on the way back" width="100%">
 </p>
 
-The web traffic of your browsers and of most apps passes through Dhaal first. It compares each request with almost 900,000 filter rules, right on your PC, and stops the bad ones before they leave. With your permission, it also cuts out the ads that hide *inside* pages and videos.
+The web traffic of your browsers and of most apps passes through Dhaal first. It compares each request with more than 1.3 million filter rules, right on your PC, and stops the bad ones before they leave. With your permission, it also cuts out the ads that hide *inside* pages and videos.
 
 **The counter is honest.** Each block is counted once, at the moment it happens. Ads that are only hidden from view are not counted. The data and time saved are **estimates**, and the app says so: a blocked ad never arrives, so nobody can weigh it.
 
@@ -137,6 +137,10 @@ The web traffic of your browsers and of most apps passes through Dhaal first. It
   <img src="images/permission.jpg" alt="The one permission, explained inside the app" width="80%">
 </p>
 <p align="center"><sub>Said no during setup? The app explains it again, and you can change your mind any time.</sub></p>
+
+That is all: Dhaal opens at the end and **the shield is already on**. It also starts with Windows, unless you untick that during setup.
+
+It needs 64-bit Windows 10 (version 1809 or newer) or Windows 11. If your PC has no **WebView2**, the part of Windows that draws Dhaal's window, the setup gets it from Microsoft by itself.
 
 To remove Dhaal, use **Windows Settings → Apps**, or your package manager on Linux. It puts the network setting back and takes the certificate away.
 

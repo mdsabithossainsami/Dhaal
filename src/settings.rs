@@ -13,6 +13,26 @@ pub enum AppMode {
     Off,
 }
 
+/// How the blocks of one program are counted when it tries the same server again and again. What is blocked stays the same.
+/// A program without an entry has every try counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Counting {
+    /// Tries at the same server count once in this many seconds.
+    Once(u32),
+    /// Of so many tries at the same server, one counts.
+    OneIn(u32),
+    /// Kept for the program's own page only, in no total and no list.
+    Quiet,
+}
+
+impl Counting {
+    /// Keeps numbers that somebody typed within reason.
+    pub fn sane(self) -> Self {
+        match self { Self::Once(s) => Self::Once(s.clamp(1, 86_400)), Self::OneIn(n) => Self::OneIn(n.clamp(2, 1_000_000)), Self::Quiet => Self::Quiet }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -31,6 +51,7 @@ pub struct Settings {
     /// Sites the user never wants opened, on top of the built-in ones.
     pub sealed: BTreeSet<String>,
     pub apps: BTreeMap<String, AppMode>,
+    pub counting: BTreeMap<String, Counting>,
     /// `app|host` pairs that refused the local certificate, so they stay sealed.
     pub refused: BTreeSet<String>,
     pub custom_rules: String,
@@ -68,7 +89,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: true, https: false, deep_all: false, gpc: true, autostart: false, lang: "en".into(), onboarded: false,
-            lists: Default::default(), sites_off: Default::default(), sealed: Default::default(), apps: Default::default(),
+            lists: Default::default(), sites_off: Default::default(), sealed: Default::default(), apps: Default::default(), counting: Default::default(),
             refused: Default::default(), custom_rules: String::new(), port: 47_821, theme: "aurora".into(), auto_update: true, sites_history: true,
             hidden: Default::default(), hide_adult: true, banks: Default::default(),
         }

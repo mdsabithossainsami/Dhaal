@@ -1,5 +1,17 @@
 # What changed
 
+## 26.12.6
+
+- **You choose how repeated tries are counted.** Some programs ask the same server dozens of times a second. Click an app in the Overview: count every try, count once in a while, count one in 10, 100 or 1000, or keep the app off the Overview. It stays blocked all the same
+- **Start one app's count from zero**
+- **Hidden trackers are found out.** Some trackers put on the name of the very website you visit (`metrics.shop.example`), so that no blocker sees a stranger. Dhaal now knows almost 300,000 of these names, and stops them everywhere
+- **More protection against fraud**: over 70,000 more scam sites are known, and one more list against pages that misuse your computer. A much larger list of dangerous servers can be switched on under Filters
+- **Less work for the processor** when a program keeps asking
+- **AdGuard's ad filter** can be switched on under Filters, for those who still see an ad somewhere
+- **Other programs can show what Dhaal does.** A menu bar or widget on this PC can ask for today's count: only the sums, never a name, and never for a web page
+- If WebView2 is missing or was removed, a click on Dhaal's icon says so and shows where to get it, instead of doing nothing
+- **Windows: the setup adds WebView2 by itself** if the PC does not have it. Without it Dhaal could not show its window
+
 ## 26.12.5
 
 **Dhaal now runs on Linux too:** Ubuntu, Kali, Debian, Mint, Fedora, openSUSE, Arch and others. It has the same shield and window as on Windows, and more:

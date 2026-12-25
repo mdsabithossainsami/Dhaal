@@ -1,6 +1,6 @@
 //! The local proxy every program's traffic passes through.
 
-use crate::{core::Core, lists::Category, net::{empty, full, incoming, is_inside, Body, Error, Refused}, page::{self, Why}, procs::App, rewrite, sensitive, settings::AppMode, shield::{Decision, Shield}};
+use crate::{core::Core, lists::Category, net::{empty, full, incoming, is_inside, Body, Error, Refused}, page::{self, Why}, procs::App, rewrite, sensitive, settings::AppMode, stats, shield::{Decision, Shield}};
 use anyhow::Result;
 use base64::{prelude::BASE64_STANDARD, Engine as _};
 use bytes::{Bytes, BytesMut};
@@ -109,6 +109,16 @@ async fn first_hop(c: Conn, req: Request<Incoming>) -> Answer {
     if req.uri().path() == "/dhaal.pac" {
         let mut r = Response::new(full(pac(c.core.port.load(std::sync::atomic::Ordering::Relaxed))));
         r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-ns-proxy-autoconfig"));
+        r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return Ok(r);
+    }
+    // For a small display in another program, such as a menu bar: whether the shield is on, and sums that name nobody.
+    if req.uri().path() == "/dhaal.now" {
+        let since = stats::local_day(stats::now());
+        let Ok(p) = c.core.stats.pulse(since, u64::MAX) else { return Ok(status(StatusCode::SERVICE_UNAVAILABLE)) };
+        let all = serde_json::json!({ "on": c.core.active(), "since": since, "today": p.totals, "ever": p.life.blocked });
+        let mut r = Response::new(full(all.to_string()));
+        r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
         r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return Ok(r);
     }
@@ -1099,7 +1109,11 @@ mod tests {
         assert!(ask(&mut new().await, "GET /dhaal.pac").await.contains("FindProxyForURL"));
         // The way Firefox asks for it.
         assert!(ask_with(&mut new().await, "GET /dhaal.pac", "Sec-Fetch-Dest: empty\r\nSec-Fetch-Mode: no-cors\r\nSec-Fetch-Site: none\r\n").await.contains("FindProxyForURL"));
-        for sent in ["Sec-Fetch-Site: none\r\nSec-Fetch-Site: cross-site\r\n", "Sec-Fetch-Site: same-origin\r\n", "Sec-Fetch-Site: cross-site\r\n", "Origin: https://a.com\r\n", "Referer: https://a.com/\r\n"] { assert!(ask_with(&mut new().await, "GET /dhaal.pac", sent).await.contains(" 404 ")); }
+        for sent in ["Sec-Fetch-Site: none\r\nSec-Fetch-Site: cross-site\r\n", "Sec-Fetch-Site: same-origin\r\n", "Sec-Fetch-Site: cross-site\r\n", "Origin: https://a.com\r\n", "Referer: https://a.com/\r\n"] { for path in ["GET /dhaal.pac", "GET /dhaal.now"] { assert!(ask_with(&mut new().await, path, sent).await.contains(" 404 ")); } }
+        // Another program on this PC may show the sums.
+        core.stats.hit(&App { id: "a".into(), name: "A".into(), path: "a".into(), browser: false }, "x.com", "sealed", Category::Ad, true, "r", "l", "");
+        let now = ask(&mut new().await, "GET /dhaal.now").await;
+        assert!(now.contains("\"blocked\":1") && now.contains("\"on\":true") && !now.contains("x.com"), "{now}");
         drop(core);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -11,13 +11,15 @@ None of these are inside Dhaal. The app downloads them from their makers' own pa
 | [EasyList, EasyPrivacy](https://easylist.to) and [Fanboy's lists](https://secure.fanboy.co.nz) | ads, trackers, cookie notices, social buttons | GPL-3.0 or CC BY-SA 3.0 |
 | [uBlock Origin](https://github.com/gorhill/uBlock) and [uAssets](https://github.com/uBlockOrigin/uAssets) | filters, and the small scripts that take ads out of pages such as YouTube | GPL-3.0 |
 | [Brave's lists](https://github.com/brave/adblock-lists) and [resources](https://github.com/brave/adblock-resources) | filters and scripts for single sites | MPL-2.0 |
-| [AdGuard filters](https://github.com/AdguardTeam/AdguardFilters) | tracking parts of links, pop-ups, ads in apps | GPL-3.0 |
+| [AdGuard filters](https://github.com/AdguardTeam/AdguardFilters) | tracking parts of links, pop-ups, ads in apps and on pages | GPL-3.0 |
+| [AdGuard's list of disguised trackers](https://github.com/AdguardTeam/cname-trackers) | trackers that hide behind a website's own name | MIT |
 | [HaGeZi's DNS blocklists](https://github.com/hagezi/dns-blocklists) | tracker, pop-up, Windows, Office, fake shop and threat domains and addresses | GPL-3.0 |
 | [IndianList](https://github.com/mediumkreation/IndianList) | Bangla and Indian websites | see its page |
 | [Peter Lowe's list](https://pgl.yoyo.org/adservers/) | ad servers | see its page |
 | [malware-filter](https://gitlab.com/malware-filter) with data from [URLhaus](https://urlhaus.abuse.ch) and [PhishTank](https://phishtank.org) | malicious and phishing sites | see its page |
 | [Spamhaus DROP](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) | networks run by criminals | © The Spamhaus Project, free to use |
 | [NoCoin](https://github.com/hoshsadiq/adblock-nocoin-list) | crypto miners | MIT |
+| [CERT Polska's warning list](https://cert.pl/en/warning-list/) | sites that steal data and money | see its page |
 | [Scam Blocklist](https://github.com/durablenapkin/scamblocklist) | scam sites | MIT |
 
 ## Built into the program

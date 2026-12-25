@@ -11,6 +11,8 @@ pub struct Verdict {
     pub list: &'static str,
     /// `data:` URL of a harmless stand-in for the blocked file.
     pub redirect: Option<String>,
+    /// Stopped even on the site whose name it carries.
+    pub disguised: bool,
 }
 
 #[derive(Debug)]
@@ -57,18 +59,18 @@ impl Shield {
             if def.kind != Kind::Rules {
                 domain_lists.push(*def);
                 let me = domain_lists.len() as u8 - 1;
-                if def.kind != Kind::Domains {
+                if matches!(def.kind, Kind::Addresses | Kind::Networks) {
                     let into = if def.kind == Kind::Networks { &mut networks } else { &mut addresses };
                     let before = into.len();
                     into.extend(text.lines().filter_map(lists::network).map(|(a, b)| (a, b, me)));
                     rules += into.len() - before;
                     continue;
                 }
-                for d in text.lines().filter_map(|l| l.trim().strip_prefix("||")?.strip_suffix('^')) {
+                for d in text.lines().filter_map(lists::server) {
                     rules += 1;
-                    // On two lists, the warning about danger is the one that counts.
+                    // On two lists, the warning about danger is the one that counts, and then the one that is stopped in more places.
                     let at = domains.entry(hash(d)).or_insert(me);
-                    if def.category == Category::Malware { *at = me; }
+                    if def.category == Category::Malware || def.kind == Kind::Disguised && domain_lists[*at as usize].category != Category::Malware { *at = me; }
                 }
                 continue;
             }
@@ -103,7 +105,7 @@ impl Shield {
         if !r.should_block() {
             // Second line of defence: known ad and tracker servers, unless a list makes an exception for this very request.
             if r.exception.is_none() {
-                let v = self.listed_domain(&req.hostname).filter(|v| v.category != Category::Malware && req.is_third_party && !matches!(req.request_type, RequestType::Document));
+                let v = self.listed_domain(&req.hostname).filter(|v| v.category != Category::Malware && (req.is_third_party || v.disguised) && !matches!(req.request_type, RequestType::Document));
                 if let Some(v) = v {
                     if self.engine.check_network_request_subset(req, true, true).exception.is_none() { return Decision::Block(v); }
                 }
@@ -117,6 +119,7 @@ impl Shield {
             rule: info.raw_line.unwrap_or_default(),
             list: list.map_or("My rules", |l| l.name),
             redirect: r.redirect,
+            disguised: false,
         })
     }
 
@@ -135,7 +138,7 @@ impl Shield {
     fn dangerous(&self, host: &str) -> Option<Verdict> {
         if let Ok(ip) = host.parse::<Ipv4Addr>() {
             let list = within(&self.addresses, ip.into()).or_else(|| within(&self.networks, ip.into())).map(|i| self.domain_lists[i as usize]);
-            if let Some(l) = list { return Some(Verdict { category: l.category, rule: host.into(), list: l.name, redirect: None }); }
+            if let Some(l) = list { return Some(Verdict { category: l.category, rule: host.into(), list: l.name, redirect: None, disguised: false }); }
         }
         self.listed_domain(host).filter(|v| v.category == Category::Malware)
     }
@@ -151,7 +154,7 @@ impl Shield {
         loop {
             if let Some(l) = self.domains.get(&hash(rest)).map(|i| self.domain_lists[*i as usize]) {
                 let category = if l.category == Category::Tracker { guess_category(host) } else { l.category };
-                return Some(Verdict { category, rule: format!("||{rest}^"), list: l.name, redirect: None });
+                return Some(Verdict { category, rule: format!("||{rest}^"), list: l.name, redirect: None, disguised: l.kind == Kind::Disguised });
             }
             match rest.split_once('.') { Some((_, r)) if r.contains('.') => rest = r, _ => return None }
         }
@@ -182,8 +185,9 @@ pub mod tests {
             (l("easylist"), "||adnet.example^$third-party\n/banner-ad.\n##.ad-box\nnews.example##.sponsor\nnews.example##.post:has-text(Sponsored)\n@@||good.example^$script".into()),
             (l("easyprivacy"), "||track.example^\n||news.example/collect?".into()),
             (l("adguard-url"), "$removeparam=utm_source".into()),
-            (l("hagezi"), "||telemetry.vendor.example^\n||evil.example^\n".into()),
+            (l("hagezi"), "||telemetry.vendor.example^\n||own.other.example^\n||evil.example^\n".into()),
             (l("threats"), "||evil.example^\n||adnet.example^\n".into()),
+            (l("disguised"), "||metrics.shop.example^\n||telemetry.vendor.example^\n||evil.example^\n".into()),
             (l("threat-ips"), "5.6.7.8\n".into()),
             (l("drop"), "9.9.0.0/16 ; SBL1\n9.9.4.0/24 ; SBL2\n".into()),
         ], "", vec![])
@@ -227,13 +231,28 @@ pub mod tests {
         assert_eq!(s.check_host("track.example").unwrap().list, "EasyPrivacy");
         assert!(matches!(check(&s, "https://telemetry.vendor.example/x", "https://news.example/", "script"), Decision::Block(_)));
         // On the company's own site it is first-party and works.
-        assert!(matches!(check(&s, "https://telemetry.vendor.example/x", "https://www.vendor.example/", "script"), Decision::Allow { .. }));
+        assert!(matches!(check(&s, "https://own.other.example/x", "https://www.other.example/", "script"), Decision::Allow { .. }));
+        // Unless the name is known to be a stranger's mask. Its danger, if there is any, still comes first.
+        for h in ["metrics.shop.example", "telemetry.vendor.example"] { assert!(matches!(check(&s, &format!("https://{h}/x"), &format!("https://www.{}/", h.split_once('.').unwrap().1), "script"), Decision::Block(v) if v.category == Category::Tracker), "{h}"); }
         assert!(s.check_host("vendor.example").is_none());
         // A dangerous site is stopped even when it is opened directly.
         let Decision::Block(v) = check(&s, "https://evil.example/", "https://evil.example/", "document") else { panic!() };
         assert_eq!((v.category, v.list), (Category::Malware, "HaGeZi Threat Intelligence"));
         assert!(matches!(check(&s, "https://telemetry.vendor.example/", "https://telemetry.vendor.example/", "document"), Decision::Allow { .. }));
         assert!(s.check_host("news.example").is_none());
+    }
+
+    /// With the real lists, from the folder in `DHAAL_LISTS`: what a computer needs every day must stay reachable.
+    #[test]
+    #[ignore]
+    fn important_servers_stay_open() {
+        let dir = std::path::PathBuf::from(std::env::var("DHAAL_LISTS").unwrap());
+        let texts: Vec<_> = lists::LISTS.iter().filter_map(|l| Some((l, std::fs::read_to_string(dir.join(format!("{}.txt", l.id))).ok()?))).collect();
+        assert!(texts.len() >= 25, "only {} lists in {dir:?}", texts.len());
+        let s = Shield::build(&texts, "", vec![]);
+        println!("{} lists, {} rules", texts.len(), s.rules);
+        let stopped: Vec<_> = include_str!("important.txt").lines().filter(|l| !l.is_empty() && !l.starts_with('#')).filter_map(|h| s.check_host(h).map(|v| format!("{h}: {} ({})", v.rule, v.list))).collect();
+        assert!(stopped.is_empty(), "{stopped:#?}");
     }
 
     #[test]

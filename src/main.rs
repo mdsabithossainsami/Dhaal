@@ -11,7 +11,7 @@
 //!   dhaal --sandbox <folder>   for tests: own data folder, and no setting of the system is touched
 //!   dhaal --after <pid>        Linux: wait until <pid> has ended (used after an update)
 
-use dhaal::{core::Core, lists::LISTS, procs::Procs, proxy, settings::AppMode, stats, system, updater};
+use dhaal::{core::Core, lists::LISTS, procs::Procs, proxy, settings::{AppMode, Counting}, stats, system, updater};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -104,7 +104,9 @@ async fn pulse(s: State<'_, Shell>, since: u64, after: u64) -> Out<stats::Pulse>
 async fn app_detail(s: State<'_, Shell>, id: String, since: u64) -> Out<Value> {
     let browser = Procs::is_browser(&id);
     let set = s.core.settings.read();
+    let row = s.core.stats.apps(since, u64::MAX).map_err(text)?.into_iter().find(|a| a.id == id);
     Ok(json!({
+        "row": row, "counting": set.counting.get(&id),
         "hosts": s.core.stats.hosts(Some(&id), since, u64::MAX).map_err(text)?, "browser": browser, "mode": set.apps.get(&id),
         "default": if browser || set.deep_all { AppMode::Deep } else { AppMode::Light },
         "refused": set.refused.iter().filter_map(|r| r.split_once('|')).filter(|r| r.0 == id).map(|r| r.1).collect::<Vec<_>>(),
@@ -136,6 +138,8 @@ enum Change {
     /// Minutes; 0 ends the pause.
     Pause(u64),
     App(String, Option<AppMode>),
+    /// How repeated tries of this program are counted.
+    Count(String, Option<Counting>),
     Site(String, bool),
     Seal(String, bool),
     List(String, bool),
@@ -175,6 +179,7 @@ fn change(app: AppHandle, s: State<Shell>, change: Change) -> Out {
         Change::HideAdult(v) => save(&mut |x| x.hide_adult = v)?,
         Change::Pause(min) => c.paused_until.store(if min == 0 { 0 } else { stats::now() + min.min(24 * 60) * 60 }, Relaxed),
         Change::App(id, mode) => save(&mut |x| match mode { Some(m) => { x.apps.insert(id.clone(), m); } None => { x.apps.remove(&id); } })?,
+        Change::Count(id, how) => save(&mut |x| match how { Some(h) => { x.counting.insert(id.clone(), h.sane()); } None => { x.counting.remove(&id); } })?,
         Change::Site(h, off) => { let h = site_name(&h)?; save(&mut |x| put(&mut x.sites_off, h.clone(), off))? }
         Change::Seal(h, on) => { let h = site_name(&h)?; save(&mut |x| put(&mut x.sealed, h.clone(), on))? }
         Change::List(id, on) => { if dhaal::lists::by_id(&id).is_none() { return Err("no such list".into()); } save(&mut |x| { x.lists.insert(id.clone(), on); })?; s.rebuild(); }
@@ -241,6 +246,10 @@ async fn forget(s: State<'_, Shell>, site: Option<String>) -> Out {
         None => { let set = s.core.settings.read(); let h = dhaal::hidden::Hidden { sites: set.hidden.clone(), adult: set.hide_adult }; drop(set); st.forget(|n| h.covers(n)) }
     }.map_err(text)
 }
+
+/// Starts the count of one app from zero.
+#[tauri::command]
+async fn forget_app(s: State<'_, Shell>, id: String) -> Out { s.core.stats.forget_app(&id).map_err(text) }
 
 #[tauri::command]
 fn reconnect(s: State<Shell>) -> Out { s.apply() }
@@ -318,7 +327,15 @@ fn show(app: &AppHandle) {
             .title("Dhaal").inner_size(1200.0, 820.0).min_inner_size(940.0, 620.0).background_color(tauri::window::Color(7, 17, 14, 255)).center()
             // The window shows Dhaal's own pages and nothing else.
             .on_navigation(|u| matches!(u.host_str(), Some("tauri.localhost")) || u.scheme() == "tauri").build();
-        match w { Ok(w) => { let _ = w.set_focus(); } Err(e) => eprintln!("the window did not open: {e}") }
+        match w { Ok(w) => { let _ = w.set_focus(); } Err(e) => {
+            eprintln!("the window did not open: {e}");
+            // A click that does nothing at all would look like a broken program.
+            #[cfg(windows)]
+            if tauri::webview_version().is_err() {
+                system::say("Dhaal is running and blocks ads and trackers. Only its window cannot open, because Microsoft's WebView2 is missing on this PC.\n\nPress OK to open Microsoft's download page. Choose \"Evergreen Bootstrapper\", install it, and open Dhaal again.");
+                system::open_url("https://developer.microsoft.com/microsoft-edge/webview2/#download-section");
+            }
+        } }
     });
 }
 
@@ -465,7 +482,7 @@ fn main() {
     #[cfg(windows)]
     if sandbox.is_none() { b = b.plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { app.exit(0) } else { show(app) })); }
     let app = b
-        .invoke_handler(tauri::generate_handler![state, overview, pulse, app_detail, live, icon, change, trust, renew, untrust, update, clear_history, forget, reconnect, open, check_update, install_update, cover, caption, quit])
+        .invoke_handler(tauri::generate_handler![state, overview, pulse, app_detail, live, icon, change, trust, renew, untrust, update, clear_history, forget, forget_app, reconnect, open, check_update, install_update, cover, caption, quit])
         .setup(move |app| {
             // No other copy was running, so there is nothing to stop.
             if quit_only { std::process::exit(0); }
@@ -558,5 +575,7 @@ mod tests {
         assert!(matches!(c, Change::App(_, Some(AppMode::Light))));
         assert!(matches!(serde_json::from_str(r#"{"k":"app","v":["a",null]}"#).unwrap(), Change::App(_, None)));
         assert!(matches!(serde_json::from_str(r#"{"k":"deep_all","v":true}"#).unwrap(), Change::DeepAll(true)));
+        assert!(matches!(serde_json::from_str(r#"{"k":"count","v":["a",{"once":60}]}"#).unwrap(), Change::Count(_, Some(Counting::Once(60)))));
+        assert!(matches!(serde_json::from_str(r#"{"k":"count","v":["a","quiet"]}"#).unwrap(), Change::Count(_, Some(Counting::Quiet))));
     }
 }

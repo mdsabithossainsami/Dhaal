@@ -1,6 +1,7 @@
 //! Asking Windows which program is behind a connection.
 
 use super::{file_name, App};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows::{core::{HSTRING, PCWSTR, PWSTR}, Win32::{
     Foundation::*, Graphics::Gdi::*, NetworkManagement::IpHelper::*, Storage::FileSystem::*,
     System::{Diagnostics::ToolHelp::*, Threading::*}, UI::{Shell::*, WindowsAndMessaging::*},
@@ -14,12 +15,14 @@ pub const SCRIPT_TOOLS: &[&str] = &["mshta.exe", "wscript.exe", "cscript.exe", "
 /// Process that owns the local end `127.0.0.1:port` of a connection to us.
 pub fn pid_of_port(port: u16) -> Option<u32> {
     unsafe {
-        let mut size = 0u32;
-        GetExtendedTcpTable(None, &mut size, false, 2, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
-        for _ in 0..3 {
+        // The size that was enough last time: asking for it anew would make Windows collect everything twice.
+        static ENOUGH: AtomicU32 = AtomicU32::new(0);
+        let mut size = ENOUGH.load(Relaxed);
+        for _ in 0..4 {
             size += 4096;
             let mut buf = vec![0u32; size as usize / 4 + 1];
             if GetExtendedTcpTable(Some(buf.as_mut_ptr() as _), &mut size, false, 2, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) == 0 {
+                ENOUGH.store(size, Relaxed);
                 let t = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
                 let rows = std::slice::from_raw_parts(t.table.as_ptr(), t.dwNumEntries as usize);
                 return rows.iter()

@@ -108,7 +108,7 @@ async fn perform(core: &Arc<Core>, side: &Side, o: &Order, trusted: bool) -> Res
         "stats" => {
             core.stats.flush()?;
             let since = o.n;
-            Ok(json!({ "totals": core.stats.totals(since, u64::MAX)?, "saved": core.stats.saved(since, u64::MAX)?, "apps": core.stats.apps(since, u64::MAX)?, "hosts": core.stats.hosts(None, since, u64::MAX)?, "sites": core.stats.sites(since, u64::MAX)?, "life": core.stats.life()? }))
+            Ok(json!({ "totals": core.stats.totals(since, u64::MAX)?, "saved": core.stats.saved(since, u64::MAX)?, "apps": core.stats.apps(since, u64::MAX)?.into_iter().filter(|a| !a.quiet).collect::<Vec<_>>(), "hosts": core.stats.hosts(None, since, u64::MAX)?, "sites": core.stats.sites(since, u64::MAX)?, "life": core.stats.life()? }))
         }
         "events" => Ok(json!({ "newest": core.stats.newest().saturating_sub(1), "events": if o.n == u64::MAX { vec![] } else { core.stats.live(o.n) } })),
         "pause" => { core.paused_until.store(stats::now() + o.n.clamp(1, 24 * 60) * 60, Relaxed); Ok(done) }

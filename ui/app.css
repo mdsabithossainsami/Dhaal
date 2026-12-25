@@ -241,3 +241,7 @@ dialog[open]:not(#drawer) { animation: pop .24s cubic-bezier(.2,.9,.25,1.05); }
 #toast.on { opacity: 1; transform: translate(-50%, 0); }
 @media (max-width: 1120px) { .sum { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); } .two, .two.even { grid-template-columns: 1fr; } body { grid-template-columns: 208px 1fr; } .hero { grid-template-columns: 220px minmax(0, 1fr); gap: 16px; padding-right: 24px; } .stage { height: 220px; } .stage .mark { width: 124px; height: 124px; } .hero h1 { font-size: 1.75rem; } }
 @media (prefers-reduced-motion: reduce) { *, *::after, *::before { transition: none !important; animation: none !important; } }
+
+/* How repeated tries are counted, in the panel of one app. */
+#drawer .seg + .row { margin-top: 9px; } #drawer .row + p { margin-top: 9px; } #drawer section > .link { margin-top: 10px; }
+.own { width: 104px; background: var(--well); border: 1px solid var(--line); border-radius: 12px; padding: 7px 12px; }

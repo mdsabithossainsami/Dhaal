@@ -31,6 +31,9 @@ pub enum Kind {
     Domains,
     /// Addresses of dangerous servers. They count when a server is called by its bare address, as malware likes to do.
     Addresses,
+    /// Trackers that hide behind a name of the very site they watch (`metrics.shop.example`). Stopped there too, where they
+    /// do not look like strangers.
+    Disguised,
     /// Whole networks run by criminals. Every connection is checked against them.
     Networks,
 }
@@ -67,11 +70,13 @@ pub const LISTS: &[ListDef] = &[
     rules("ubo-quick", "uBlock filters – Quick fixes", "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt", Category::Ad, true, true, true),
     rules("ubo-unbreak", "uBlock filters – Unbreak", "https://ublockorigin.github.io/uAssets/filters/unbreak.txt", Category::Ad, true, true, true),
     rules("mobile", "AdGuard Mobile & app ads", "https://filters.adtidy.org/extension/ublock/filters/11.txt", Category::Ad, false, true, false),
+    rules("adguard-base", "AdGuard Base", "https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt", Category::Ad, false, false, false),
     rules("brave", "Brave specific", "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-specific.txt", Category::Ad, true, true, false),
     rules("easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt", Category::Tracker, false, true, true),
     rules("ubo-privacy", "uBlock filters – Privacy", "https://ublockorigin.github.io/uAssets/filters/privacy.txt", Category::Tracker, true, true, true),
     rules("adguard-url", "AdGuard URL Tracking", "https://filters.adtidy.org/extension/ublock/filters/17.txt", Category::Tracker, false, true, false),
     rules("ubo-badware", "uBlock filters – Badware", "https://ublockorigin.github.io/uAssets/filters/badware.txt", Category::Malware, true, true, true),
+    rules("ubo-resource", "uBlock filters – Resource abuse", "https://ublockorigin.github.io/uAssets/filters/resource-abuse.txt", Category::Malware, true, true, false),
     rules("urlhaus", "URLhaus malicious sites", "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-agh-online.txt", Category::Malware, false, true, false),
     rules("indian", "IndianList (Bangla + India)", "https://easylist-downloads.adblockplus.org/indianlist.txt", Category::Ad, false, true, false),
     rules("cookies", "Cookie notices", "https://secure.fanboy.co.nz/fanboy-cookiemonster_ubo.txt", Category::Annoyance, false, true, false),
@@ -81,13 +86,17 @@ pub const LISTS: &[ListDef] = &[
     rules("popups", "AdGuard Popups", "https://filters.adtidy.org/extension/ublock/filters/19.txt", Category::Annoyance, false, false, false),
     rules("social", "Fanboy Social buttons", "https://secure.fanboy.co.nz/fanboy-social_ubo.txt", Category::Annoyance, false, false, false),
     domains("lowe", "Peter Lowe's ad servers", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext", Category::Ad),
+    ListDef { id: "disguised", name: "AdGuard Disguised trackers", url: "https://raw.githubusercontent.com/AdguardTeam/cname-trackers/master/data/combined_disguised_trackers.txt", category: Category::Tracker, kind: Kind::Disguised, trusted: false, default_on: true, core: false },
     domains("popupads", "HaGeZi Pop-up ads", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/popupads.txt", Category::Ad),
     domains("office", "HaGeZi Windows & Office trackers", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.winoffice.txt", Category::Tracker),
     domains("threats", "HaGeZi Threat Intelligence", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.medium.txt", Category::Malware),
+    // Three times the names, and three times the download and memory. For those who want it.
+    ListDef { default_on: false, ..domains("threats-full", "HaGeZi Threat Intelligence, the whole list", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt", Category::Malware) },
     domains("fake", "HaGeZi Fake shops & traps", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/fake.txt", Category::Malware),
     addresses("threat-ips", "HaGeZi Threat addresses", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/ips/tif.txt", Kind::Addresses),
     addresses("drop", "Spamhaus DROP (criminal networks)", "https://www.spamhaus.org/drop/drop.txt", Kind::Networks),
     domains("phishing", "Phishing sites", "https://malware-filter.gitlab.io/malware-filter/phishing-filter-agh.txt", Category::Malware),
+    domains("certpl", "CERT Polska warnings", "https://hole.cert.pl/domains/v2/domains_adblock.txt", Category::Malware),
     domains("scam", "Scam sites", "https://raw.githubusercontent.com/durablenapkin/scamblocklist/master/adguard.txt", Category::Malware),
     ListDef { id: "hagezi", name: "HaGeZi Pro", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt", category: Category::Tracker, kind: Kind::Domains, trusted: false, default_on: true, core: false },
 ];
@@ -134,6 +143,9 @@ pub fn preprocess(text: &str) -> String {
     out
 }
 
+/// The server that a line such as `||ads.example^` or `||scam.example^$all` names. Anything more special is not for whole servers.
+pub fn server(line: &str) -> Option<&str> { line.trim().strip_prefix("||")?.trim_end_matches("$all").strip_suffix('^') }
+
 /// First and last address of a line such as `1.2.3.0/24 ; note` or `1.2.3.4`.
 pub fn network(line: &str) -> Option<(u32, u32)> {
     let what = line.split([';', '#', ' ', '\t']).next()?;
@@ -161,6 +173,12 @@ mod tests {
         assert_eq!(preprocess(t), "a\nc\nd\nf\ng\n");
         assert!(eval("env_mobile || env_chromium"));
         assert!(!eval("!cap_html_filtering"));
+    }
+
+    #[test]
+    fn reads_server_names() {
+        assert_eq!((server(" ||a.example^ "), server("||b.example^$all")), (Some("a.example"), Some("b.example")));
+        for other in ["||c.example^$script", "@@||d.example^", "! note", "e.example", "||f.example/x"] { assert_eq!(server(other), None, "{other}"); }
     }
 
     #[test]

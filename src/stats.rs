@@ -1,11 +1,11 @@
 //! What each program tried to send and what was stopped. Written to disk: servers that are on a
 //! filter list, and (unless switched off) the websites that used them. Other browsing is counted, never named.
 
-use crate::{companies, hidden::Hidden, lists::Category, procs::App};
+use crate::{companies, hidden::Hidden, lists::Category, procs::App, settings::Counting};
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::{collections::{HashMap, VecDeque}, path::Path, sync::atomic::{AtomicBool, AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::{BTreeMap, HashMap, VecDeque}, path::Path, sync::atomic::{AtomicBool, AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH}};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Event {
@@ -58,6 +58,10 @@ pub struct Stats {
     seq: AtomicU64,
     pub keep_sites: AtomicBool,
     pub hidden: RwLock<Hidden>,
+    /// How repeated tries are counted, for the programs where the user has chosen.
+    counting: RwLock<BTreeMap<String, Counting>>,
+    /// Program, server and kind: when it was last counted, and how many tries there have been.
+    repeats: Mutex<HashMap<(String, String, &'static str), (u64, u64)>>,
     /// Rings after every catch, so that the window can show it at once.
     pub news: tokio::sync::Notify,
 }
@@ -65,7 +69,7 @@ pub struct Stats {
 #[derive(Serialize, Default, Debug, Clone, PartialEq)]
 pub struct Totals { pub requests: u64, pub ads: u64, pub trackers: u64, pub malware: u64, pub annoyances: u64, pub blocked: u64 }
 #[derive(Serialize, Debug)]
-pub struct AppRow { pub id: String, pub name: String, pub path: String, #[serde(flatten)] pub t: Totals, pub hosts: u64, pub last: u64 }
+pub struct AppRow { pub id: String, pub name: String, pub path: String, #[serde(flatten)] pub t: Totals, pub hosts: u64, pub last: u64, /** Not in the totals, on the user's wish. */ pub quiet: bool }
 #[derive(Serialize, Debug)]
 pub struct HostRow { pub host: String, pub company: Option<&'static str>, pub category: String, pub seen: u64, pub blocked: u64, pub last: u64 }
 #[derive(Serialize, Debug)]
@@ -129,7 +133,7 @@ fn offset(t: u64) -> i64 {
 pub fn today() -> u64 { local_day(now()) }
 
 /// Midnight of the day `t` falls on, by this PC's clock.
-fn local_day(t: u64) -> u64 {
+pub fn local_day(t: u64) -> u64 {
     let off = offset(t);
     ((t as i64 + off).div_euclid(86_400) * 86_400 - off).max(0) as u64
 }
@@ -138,6 +142,23 @@ pub const KEEP_DAYS: u64 = 90;
 fn sql(t: u64) -> i64 { t.min(i64::MAX as u64) as i64 }
 
 const SUMS: &str = "coalesce(sum(requests),0),coalesce(sum(ads),0),coalesce(sum(trackers),0),coalesce(sum(malware),0),coalesce(sum(annoyances),0),coalesce(sum(blocked),0)";
+/// Leaves out the programs that the user does not want to see in the totals.
+const SHOWN: &str = "app NOT IN (SELECT id FROM quiet)";
+
+/// Does this try count? `seen` remembers the last one that did, and how many there were.
+fn counts(how: Counting, seen: &mut (u64, u64), t: u64) -> bool {
+    let first = seen.1 == 0;
+    seen.1 += 1;
+    let yes = first || match how {
+        // A clock that was set back must not stop the counting.
+        Counting::Once(secs) => t.abs_diff(seen.0) >= secs as u64,
+        Counting::OneIn(n) => (seen.1 - 1).is_multiple_of(n.max(1) as u64),
+        Counting::Quiet => true,
+    };
+    if yes { seen.0 = t; }
+    yes
+}
+
 fn totals(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Totals> {
     let g = |i: usize| r.get::<_, i64>(at + i).map(|v| v as u64);
     Ok(Totals { requests: g(0)?, ads: g(1)?, trackers: g(2)?, malware: g(3)?, annoyances: g(4)?, blocked: g(5)? })
@@ -163,11 +184,31 @@ impl Stats {
             CREATE TABLE IF NOT EXISTS host(day INTEGER, app TEXT, host TEXT, category TEXT, seen INTEGER, blocked INTEGER, last INTEGER, PRIMARY KEY(day, app, host, category)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS site(day INTEGER, site TEXT, category TEXT, seen INTEGER, blocked INTEGER, PRIMARY KEY(day, site, category)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS saved(at INTEGER PRIMARY KEY, bytes INTEGER, ms INTEGER);
-            CREATE TABLE IF NOT EXISTS life(k TEXT PRIMARY KEY, v INTEGER) WITHOUT ROWID;")?;
+            CREATE TABLE IF NOT EXISTS life(k TEXT PRIMARY KEY, v INTEGER) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS quiet(id TEXT PRIMARY KEY) WITHOUT ROWID;")?;
         db.execute("INSERT OR IGNORE INTO life VALUES('since', coalesce((SELECT min(at) FROM hour), ?1))", [now() as i64])?;
         db.execute("INSERT OR IGNORE INTO life VALUES('saved_since', ?1)", [now() as i64])?;
         Self::drop_old(&db, now())?;
-        Ok(Self { db: Mutex::new(db), pending: Default::default(), live: Default::default(), seq: AtomicU64::new(1), keep_sites: AtomicBool::new(false), hidden: Default::default(), news: Default::default() })
+        // As it was left. If the settings have been lost since, `count_like` sees the difference.
+        let counting = db.prepare("SELECT id FROM quiet")?.query_map([], |r| Ok((r.get(0)?, Counting::Quiet)))?.collect::<Result<BTreeMap<_, _>, _>>()?;
+        Ok(Self { db: Mutex::new(db), pending: Default::default(), live: Default::default(), seq: AtomicU64::new(1), keep_sites: AtomicBool::new(false), hidden: Default::default(), counting: RwLock::new(counting), repeats: Default::default(), news: Default::default() })
+    }
+
+    /// Takes over how repeated tries are counted. Programs that are not to be shown leave the totals at once, with all
+    /// they had before, and come back with it when they are shown again.
+    pub fn count_like(&self, how: &BTreeMap<String, Counting>) {
+        if *self.counting.read() == *how { return; }
+        // The database first, as in `flush`: the totals add up what is on disk and what is not yet.
+        let db = self.db.lock();
+        let _ = (|| -> rusqlite::Result<()> {
+            let tx = db.unchecked_transaction()?;
+            tx.execute("DELETE FROM quiet", [])?;
+            for (id, _) in how.iter().filter(|h| *h.1 == Counting::Quiet) { tx.execute("INSERT INTO quiet VALUES(?1)", [id])?; }
+            tx.commit()
+        })();
+        *self.counting.write() = how.clone();
+        self.repeats.lock().clear();
+        self.live.lock().retain(|e| how.get(&e.app) != Some(&Counting::Quiet));
     }
 
     /// Dhaal may run for months without a restart, so this is also called once a day.
@@ -178,7 +219,7 @@ impl Stats {
     fn drop_old(all: &Connection, now: u64) -> anyhow::Result<()> {
         let (db, old) = (all.unchecked_transaction()?, now.saturating_sub(KEEP_DAYS * 86_400));
         for k in ["requests", "blocked"] {
-            db.execute(&format!("INSERT INTO life VALUES('{k}', (SELECT coalesce(sum({k}),0) FROM hour WHERE at < ?1)) ON CONFLICT(k) DO UPDATE SET v=v+excluded.v"), [old as i64])?;
+            db.execute(&format!("INSERT INTO life VALUES('{k}', (SELECT coalesce(sum({k}),0) FROM hour WHERE at < ?1 AND {SHOWN})) ON CONFLICT(k) DO UPDATE SET v=v+excluded.v"), [old as i64])?;
         }
         // Older savings become one sum without a date.
         db.execute("INSERT INTO saved SELECT 0, sum(bytes), sum(ms) FROM saved WHERE at < ?1 AND at > 0 HAVING count(*) > 0 ON CONFLICT(at) DO UPDATE SET bytes=bytes+excluded.bytes, ms=ms+excluded.ms", [old as i64])?;
@@ -222,6 +263,13 @@ impl Stats {
     #[allow(clippy::too_many_arguments)]
     fn note(&self, app: &App, host: &str, category: Category, blocked: bool, rule: &str, list: &str, site: &str, requests: u64, saved: Saved) {
         let t = now();
+        let how = self.counting.read().get(&app.id).copied();
+        let quiet = how == Some(Counting::Quiet);
+        if let Some(how) = how.filter(|_| !quiet) {
+            let mut r = self.repeats.lock();
+            if r.len() > 5000 { r.clear(); }
+            if !counts(how, r.entry((app.id.clone(), host.into(), category.as_str())).or_default(), t) { return; }
+        }
         let hidden = host.is_empty() || { let h = self.hidden.read(); h.covers(host) || h.covers(site) };
         {
             let mut p = self.pending.lock();
@@ -230,18 +278,19 @@ impl Stats {
             c.requests += requests;
             c.blocked += blocked as u64;
             *match category { Category::Ad => &mut c.ads, Category::Tracker => &mut c.trackers, Category::Malware => &mut c.malware, Category::Annoyance => &mut c.annoyances } += 1;
-            if saved != Saved::default() { p.saved.entry(t / 3600 * 3600).or_default().add(saved); }
+            if saved != Saved::default() && !quiet { p.saved.entry(t / 3600 * 3600).or_default().add(saved); }
             if !hidden {
                 let h = p.hosts.entry((app.id.clone(), host.into(), category.as_str())).or_default();
                 h.0 += 1;
                 h.1 += blocked as u64;
             }
-            if !hidden && !site.is_empty() && self.keep_sites.load(Ordering::Relaxed) {
+            if !hidden && !quiet && !site.is_empty() && self.keep_sites.load(Ordering::Relaxed) {
                 let s = p.sites.entry((website(site).into(), category.as_str())).or_default();
                 s.0 += 1;
                 s.1 += blocked as u64;
             }
         }
+        if quiet { return; }
         let mut live = self.live.lock();
         if live.len() >= 400 { live.pop_front(); }
         let (host, rule, list, site) = if hidden { ("", "", "", "") } else { (host, rule, list, site) };
@@ -308,7 +357,7 @@ impl Stats {
 
     pub fn totals(&self, since: u64, until: u64) -> anyhow::Result<Totals> {
         self.flush()?;
-        Ok(self.db.lock().query_row(&format!("SELECT {SUMS} FROM hour WHERE at >= ?1 AND at < ?2"), [since as i64, sql(until)], |r| totals(r, 0))?)
+        Ok(self.db.lock().query_row(&format!("SELECT {SUMS} FROM hour WHERE at >= ?1 AND at < ?2 AND {SHOWN}"), [since as i64, sql(until)], |r| totals(r, 0))?)
     }
 
     /// The numbers the overview shows live, and the catches after `after`. Waits for no disk write.
@@ -316,9 +365,10 @@ impl Stats {
         let seq = self.newest();
         let db = self.db.lock();
         let sum = |since: u64| -> anyhow::Result<Totals> {
-            let mut t = db.prepare_cached(&format!("SELECT {SUMS} FROM hour WHERE at >= ?1"))?.query_row([sql(since)], |r| totals(r, 0))?;
-            for ((at, _), c) in &self.pending.lock().hours {
-                if *at < since { continue; }
+            let mut t = db.prepare_cached(&format!("SELECT {SUMS} FROM hour WHERE at >= ?1 AND {SHOWN}"))?.query_row([sql(since)], |r| totals(r, 0))?;
+            let how = self.counting.read();
+            for ((at, app), c) in &self.pending.lock().hours {
+                if *at < since || how.get(app) == Some(&Counting::Quiet) { continue; }
                 t.requests += c.requests; t.ads += c.ads; t.trackers += c.trackers; t.malware += c.malware; t.annoyances += c.annoyances; t.blocked += c.blocked;
             }
             Ok(t)
@@ -338,15 +388,15 @@ impl Stats {
     pub fn apps(&self, since: u64, until: u64) -> anyhow::Result<Vec<AppRow>> {
         self.flush()?;
         let db = self.db.lock();
-        let mut q = db.prepare_cached(&format!("SELECT a.id, a.name, a.path, a.last, (SELECT count(DISTINCT host) FROM host WHERE app=a.id AND day >= ?2 AND day < ?3), {SUMS} FROM hour h JOIN app a ON a.id=h.app WHERE h.at >= ?1 AND h.at < ?3 GROUP BY a.id ORDER BY sum(ads)+sum(trackers)+sum(malware)+sum(annoyances) DESC, sum(requests) DESC"))?;
-        let rows = q.query_map(params![since as i64, local_day(since) as i64, sql(until)], |r| Ok(AppRow { id: r.get(0)?, name: r.get(1)?, path: r.get(2)?, last: r.get::<_, i64>(3)? as u64, hosts: r.get::<_, i64>(4)? as u64, t: totals(r, 5)? }))?;
+        let mut q = db.prepare_cached(&format!("SELECT a.id, a.name, a.path, a.last, (SELECT count(DISTINCT host) FROM host WHERE app=a.id AND day >= ?2 AND day < ?3), a.id IN (SELECT id FROM quiet), {SUMS} FROM hour h JOIN app a ON a.id=h.app WHERE h.at >= ?1 AND h.at < ?3 GROUP BY a.id ORDER BY sum(ads)+sum(trackers)+sum(malware)+sum(annoyances) DESC, sum(requests) DESC"))?;
+        let rows = q.query_map(params![since as i64, local_day(since) as i64, sql(until)], |r| Ok(AppRow { id: r.get(0)?, name: r.get(1)?, path: r.get(2)?, last: r.get::<_, i64>(3)? as u64, hosts: r.get::<_, i64>(4)? as u64, quiet: r.get(5)?, t: totals(r, 6)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn hosts(&self, app: Option<&str>, since: u64, until: u64) -> anyhow::Result<Vec<HostRow>> {
         self.flush()?;
         let db = self.db.lock();
-        let mut q = db.prepare_cached("SELECT host, category, sum(seen), sum(blocked), max(last) FROM host WHERE (?1 IS NULL OR app=?1) AND day >= ?2 AND day < ?3 GROUP BY host, category ORDER BY sum(seen) DESC")?;
+        let mut q = db.prepare_cached("SELECT host, category, sum(seen), sum(blocked), max(last) FROM host WHERE (app=?1 OR ?1 IS NULL AND app NOT IN (SELECT id FROM quiet)) AND day >= ?2 AND day < ?3 GROUP BY host, category ORDER BY sum(seen) DESC")?;
         let rows = q.query_map(params![app, local_day(since) as i64, sql(until)], |r| {
             let host: String = r.get(0)?;
             Ok(HostRow { company: companies::owner(&host), host, category: r.get(1)?, seen: r.get::<_, i64>(2)? as u64, blocked: r.get::<_, i64>(3)? as u64, last: r.get::<_, i64>(4)? as u64 })
@@ -391,6 +441,21 @@ impl Stats {
         Ok(())
     }
 
+    /// Starts the count of one program anew.
+    pub fn forget_app(&self, id: &str) -> anyhow::Result<()> {
+        let mut db = self.db.lock();
+        {
+            let mut p = self.pending.lock();
+            p.hours.retain(|k, _| k.1 != id);
+            p.hosts.retain(|k, _| k.0 != id);
+        }
+        self.repeats.lock().retain(|k, _| k.0 != id);
+        self.live.lock().retain(|e| e.app != id);
+        let tx = db.transaction()?;
+        for table in ["hour", "host"] { tx.execute(&format!("DELETE FROM {table} WHERE app=?1"), [id])?; }
+        Ok(tx.commit()?)
+    }
+
     pub fn forget_sites(&self) -> anyhow::Result<()> {
         self.pending.lock().sites.clear();
         self.db.lock().execute_batch("DELETE FROM site; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
@@ -400,7 +465,7 @@ impl Stats {
     pub fn series(&self, since: u64, until: u64, step: u64) -> anyhow::Result<Vec<Bucket>> {
         self.flush()?;
         let db = self.db.lock();
-        let mut q = db.prepare_cached(&format!("SELECT (at-?1)/?2, {SUMS} FROM hour WHERE at >= ?1 AND at < ?3 GROUP BY 1 ORDER BY 1"))?;
+        let mut q = db.prepare_cached(&format!("SELECT (at-?1)/?2, {SUMS} FROM hour WHERE at >= ?1 AND at < ?3 AND {SHOWN} GROUP BY 1 ORDER BY 1"))?;
         let rows = q.query_map(params![since as i64, step as i64, sql(until)], |r| Ok(Bucket { at: since + r.get::<_, i64>(0)? as u64 * step, t: totals(r, 1)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -515,6 +580,54 @@ mod tests {
         assert_eq!((w[0].site.as_str(), w[0].t.clone()), ("news.com.bd", Totals { requests: 2, ads: 1, trackers: 1, blocked: 1, ..Default::default() }));
         s.forget_sites().unwrap();
         assert!(s.sites(0, u64::MAX).unwrap().is_empty());
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn repeated_tries_count_as_the_user_likes() {
+        let tries = |how: Counting, at: &[u64]| { let mut seen = (0, 0); at.iter().filter(|t| counts(how, &mut seen, **t)).count() };
+        // Forty a second for two minutes.
+        let storm: Vec<u64> = (0..120).flat_map(|s| [1000 + s; 40]).collect();
+        assert_eq!((tries(Counting::Once(1), &storm), tries(Counting::Once(60), &storm), tries(Counting::Once(3600), &storm)), (120, 2, 1));
+        assert_eq!((tries(Counting::OneIn(10), &storm), tries(Counting::OneIn(100), &storm), tries(Counting::OneIn(1000), &storm)), (480, 48, 5));
+        // A clock that was set back.
+        assert_eq!(tries(Counting::Once(60), &[5000, 5001, 1000, 1001]), 2);
+
+        let dir = std::env::temp_dir().join(format!("dhaal-counting-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Stats::open(&dir).unwrap();
+        s.keep_sites.store(true, Ordering::Relaxed);
+        let (a, b) = (App { id: "a".into(), name: "A".into(), path: "a".into(), browser: false }, App { id: "b".into(), name: "B".into(), path: "b".into(), browser: true });
+        let hit = |s: &Stats, app: &App, host: &str| s.hit(app, host, "sealed", Category::Tracker, true, "r", "l", "news.example");
+        let all = |s: &Stats| (s.pulse(0, 0).unwrap().totals.blocked, s.totals(0, u64::MAX).unwrap().blocked, s.life().unwrap().blocked, s.series(0, u64::MAX, 86_400).unwrap().iter().map(|b| b.t.blocked).sum::<u64>());
+        let like = |s: &Stats, how: Option<Counting>| s.count_like(&how.map(|h| ("a".to_string(), h)).into_iter().collect());
+        like(&s, Some(Counting::OneIn(100)));
+        for _ in 0..250 { hit(&s, &a, "x.com"); }
+        // Another server, and another program, are not repeats.
+        hit(&s, &a, "y.com");
+        for _ in 0..5 { hit(&s, &b, "x.com"); }
+        assert_eq!(all(&s), (9, 9, 9, 9));
+        assert_eq!((s.live(0).len(), s.saved(0, u64::MAX).unwrap().bytes), (9, 9 * 1_500));
+
+        // Not shown: gone from every total and list, with what was there before, but kept for its own page.
+        like(&s, Some(Counting::Quiet));
+        assert_eq!(all(&s), (5, 5, 5, 5));
+        assert!(s.live(0).len() == 5 && s.live(0).iter().all(|e| e.app == "b"));
+        let (seq, sites) = (s.newest(), s.sites(0, u64::MAX).unwrap()[0].t.blocked);
+        for _ in 0..7 { hit(&s, &a, "x.com"); }
+        assert_eq!((all(&s), s.newest()), ((5, 5, 5, 5), seq));
+        assert_eq!((s.sites(0, u64::MAX).unwrap()[0].t.blocked, s.saved(0, u64::MAX).unwrap().bytes), (sites, 9 * 1_500));
+        assert_eq!(s.apps(0, u64::MAX).unwrap().iter().map(|r| (r.id.as_str(), r.t.blocked, r.quiet)).collect::<Vec<_>>(), [("a", 11, true), ("b", 5, false)]);
+        assert_eq!((s.hosts(None, 0, u64::MAX).unwrap()[0].seen, s.hosts(Some("a"), 0, u64::MAX).unwrap()[0].seen), (5, 10));
+        // Also after a restart, and no longer when the settings say nothing of it.
+        drop(s);
+        let s = Stats::open(&dir).unwrap();
+        assert_eq!(all(&s), (5, 5, 5, 5));
+        like(&s, None);
+        assert_eq!(all(&s), (16, 16, 16, 16));
+        s.forget_app("a").unwrap();
+        assert_eq!((all(&s), s.apps(0, u64::MAX).unwrap().len()), ((5, 5, 5, 5), 1));
         drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }

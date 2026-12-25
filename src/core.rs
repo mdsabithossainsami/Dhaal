@@ -7,6 +7,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::{collections::{HashMap, HashSet}, fs, hash::{BuildHasher, RandomState}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::Relaxed}, Arc}, time::{Duration, Instant, SystemTime}};
 
+/// How often lists are fetched. The one about disguised trackers is large and changes slowly, so it waits twelve times as long.
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Default, Clone, Serialize)]
@@ -97,6 +98,7 @@ impl Core {
     fn tell_stats(&self, s: &Settings) {
         self.stats.keep_sites.store(s.sites_history, Relaxed);
         *self.stats.hidden.write() = Hidden { sites: s.hidden.clone(), adult: s.hide_adult };
+        self.stats.count_like(&s.counting);
     }
 
     pub fn active(&self) -> bool { self.settings.read().enabled && now() >= self.paused_until.load(Relaxed) }
@@ -205,7 +207,7 @@ impl Core {
             let f = self.list_file(l);
             let Ok(t) = fs::read(&f) else { continue };
             let age = fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-            oldest = oldest.min(age);
+            if l.kind != Kind::Disguised { oldest = oldest.min(age); }
             texts.push((l, String::from_utf8_lossy(&t).into_owned()));
         }
         let custom = self.settings.read().custom_rules.clone();
@@ -220,7 +222,7 @@ impl Core {
 
     fn stale(&self, l: &ListDef) -> bool {
         // After an update of Dhaal a list may come from somewhere else; then the old copy is not good any more.
-        fs::read_to_string(self.list_file(l).with_extension("url")).map_or(true, |u| u != l.url) || fs::metadata(self.list_file(l)).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_none_or(|e| e > UPDATE_EVERY)
+        fs::read_to_string(self.list_file(l).with_extension("url")).map_or(true, |u| u != l.url) || fs::metadata(self.list_file(l)).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_none_or(|e| e > if l.kind == Kind::Disguised { 12 * UPDATE_EVERY } else { UPDATE_EVERY })
     }
 
     async fn fetch_list(&self, l: &ListDef) -> Result<()> {

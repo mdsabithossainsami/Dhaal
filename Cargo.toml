@@ -1,7 +1,7 @@
 [package]
 name = "dhaal"
 # Shown as 26.12.5. What stands before the plus is the tag on GitHub, by which installed copies find out what is newer: it may only go up.
-version = "26.12.25+5"
+version = "26.12.26+6"
 edition = "2021"
 description = "Dhaal - system-wide ad and tracker shield for Windows and Linux"
 

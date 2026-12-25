@@ -31,10 +31,13 @@ Dhaal cannot tell a private (incognito) window from a normal one, so websites fr
 
 **Reset**, on the Websites page, erases what was saved about that one site. **Settings → Clear history** deletes all counts. The Live page is never written to disk.
 
+**Sums for other programs.** A program on this PC, such as a menu bar, can ask Dhaal whether the shield is on and how much was blocked today and in all (`http://127.0.0.1:47821/dhaal.now`). The answer holds numbers only: no app, no website, no server. Web pages and other devices get no answer.
+
 ## When Dhaal goes online by itself
 
 - for filter lists and helper scripts, from the makers named in [CREDITS.md](CREDITS.md), every 6 hours
 - for new versions of Dhaal, from this GitHub page
+- on Windows, during setup and only if your PC does not have it: for WebView2, which draws Dhaal's window, from Microsoft
 
 Those servers see your IP address, as every website does. Dhaal sends them nothing about you.
 
