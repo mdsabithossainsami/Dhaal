@@ -24,7 +24,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tools
         run: |
           sudo apt-get update -q
@@ -32,7 +32,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
           rustup target add ${{ matrix.arch }}-unknown-linux-musl
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -52,7 +52,7 @@ jobs:
           cli=target/${{ matrix.arch }}-unknown-linux-musl/release/dhaal-cli
           linux/package.sh ${{ matrix.arch }} dist $cli target/release/dhaal
           linux/appimage.sh ${{ matrix.arch }} dist $cli target/release/dhaal
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: 'packages-${{ matrix.arch }}', path: dist/, if-no-files-found: error }
 
   # Whole machines with systemd, where the name service can be tried too.
@@ -67,8 +67,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with: { name: 'packages-${{ matrix.arch }}', path: dist }
       - run: |
           sudo apt-get update -q
@@ -82,7 +82,7 @@ jobs:
         run: |
           chmod +x dist/*.AppImage; rm -rf ~/.local/share/dhaal ~/.cache/dhaal*
           linux/test-appimage.sh dist/Dhaal-linux-${{ matrix.arch }}.AppImage
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: 'window-${{ matrix.os }}', path: '*.png' }
 
@@ -102,8 +102,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with: { name: packages-x86_64, path: dist }
       - run: docker run --rm -v "$PWD:/src:ro" -e KIND=${{ matrix.kind }} ${{ matrix.image }} sh /src/linux/test-distro.sh
 
@@ -111,8 +111,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
