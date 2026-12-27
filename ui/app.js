@@ -5,7 +5,7 @@ const KINDS = ['tracker', 'ad', 'annoyance', 'malware'];
 const FIELD = { tracker: 'trackers', ad: 'ads', annoyance: 'annoyances', malware: 'malware' };
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-let S = null, page = 'home', range = 'today', table = false, query = '', lastSeq = 0, feed = [], frozen = false, lastChart = '', theStage = null, later = false, laterCert = false, laterIn = false;
+let S = null, page = 'home', range = 'today', table = false, query = '', lastSeq = 0, feed = [], frozen = false, lastChart = '', draft = null, theStage = null, later = false, laterCert = false, laterIn = false;
 
 // ---- words, numbers, elements
 const bn = () => !!S && S.lang === 'bn';
@@ -138,11 +138,15 @@ function statsCard() {
   return h('section.card.stats', { 'aria-label': t('stats') }, h('div.head', {}, h('h2', {}, t('stats')), h('span.small.dim', {}, t('stats_note'))), h('div.trio', {}, part('total', 'stats_blocked'), part('data', 'stats_data'), part('time', 'stats_time')));
 }
 
+/// A long history takes longer to add up. Then it is asked for less often, so that the window stays quick.
+let cost = 0;
+async function overview(of) { const t0 = performance.now(); try { return await call('overview', of); } finally { cost = Math.min(5000, performance.now() - t0); } }
+
 /// Something was blocked this moment: the number follows at once, lists and charts within a second.
 let asking = false, askAgain = false, drawSoon = 0;
 async function news() {
   if (!S || document.hidden) return;
-  if (!drawSoon) drawSoon = setTimeout(() => { drawSoon = 0; draw().catch(console.error); }, page === 'live' ? 0 : 1000);
+  if (!drawSoon) drawSoon = setTimeout(() => { drawSoon = 0; draw().catch(console.error); }, page === 'live' ? 0 : Math.max(1000, cost * 6));
   if (page !== 'home') return;
   if (asking) { askAgain = true; return; }
   asking = true;
@@ -354,7 +358,7 @@ async function home(fresh) {
   notes();
   const first = !lastSeq, more = await pull();
   if (theStage && !first) theStage.caught(more.filter(e => e.blocked).map(e => e.category));
-  const of = range, o = shown(await call('overview', span()));
+  const of = range, o = shown(await overview(span()));
   if (page !== 'home' || of !== range || !$('total')) return;
   showTotal(o, of);
   drawHistory(o);
@@ -381,7 +385,7 @@ async function apps(fresh) {
     $('main').replaceChildren(h('div.page', {}, h('div.top', {}, h('h1', {}, t('apps')), h('div.row', {}, find, ranges())),
       h('section.card', {}, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, t('app')), ['tracker', 'ad', 'others', 'sent', 'blocked', 'requests'].map(k => h('th.num', {}, t(k))))), h('tbody', { id: 'rows' })))));
   }
-  const o = await call('overview', span());
+  const o = await overview(span());
   if (page !== 'apps' || !$('rows')) return;
   const list = o.apps.filter(a => a.name.toLowerCase().includes(query));
   keep($('rows'), JSON.stringify([list, S.lang]), () => list.length ? list.map(a => h('tr', { tabindex: '0', onclick: () => openApp(a), onkeydown: e => { if (e.key === 'Enter') openApp(a); } },
@@ -397,7 +401,7 @@ async function websites(fresh) {
         : h('div.empty', { id: 'rows' }, h('p', {}, t('sites_hist_off')), h('br'), h('button.btn', { onclick: () => go('settings') }, t('settings'))))));
   }
   if (!S.sites_history) return;
-  const o = await call('overview', span());
+  const o = await overview(span());
   if (page !== 'websites' || !$('rows')) return;
   const list = o.sites.filter(a => a.site.includes(query));
   keep($('rows'), JSON.stringify([list, S.sites_off, S.lang]), () => list.length ? list.map(a => h('tr', {},
@@ -422,7 +426,7 @@ async function days(fresh) {
       h('section.card', {}, h('table.days', {}, h('thead', {}, h('tr', {}, h('th', {}, t('day')), h('th'), ['tracker', 'ad', 'others', 'blocked'].map(k => h('th.num', {}, t(k))))), h('tbody', { id: 'rows' }))), summaryCard()));
   }
   const count = longRun ? 90 : 30, day = i => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i); return d; }, since = day(count - 1) / 1000;
-  const o = shown(await call('overview', { since, step: 86400 }));
+  const o = shown(await overview({ since, step: 86400 }));
   if (page !== 'history' || !$('rows')) return;
   const by = new Map(o.series.map(b => [Math.round((b.at - since) / 86400), b])), list = [];
   for (let i = 0; i < count; i++) { const b = by.get(count - 1 - i); if (b && b.requests) list.push({ ...b, i }); }
@@ -530,13 +534,15 @@ async function update() { S.lists.updating = true; menu(); draw(true); try { awa
 function filters(fresh) {
   if (!fresh && $('main').firstChild) return;
   const rules = h('textarea', { spellcheck: 'false', 'aria-label': t('custom'), placeholder: '||ads.example.com^' });
-  rules.value = S.custom_rules;
+  // What has been typed and not saved yet outlives a redraw of the page.
+  rules.value = draft ?? S.custom_rules;
+  rules.oninput = () => { draft = rules.value; };
   $('main').replaceChildren(h('div.page', {},
     h('div.top', {}, h('h1', {}, t('filters')), h('button.btn', { disabled: S.lists.updating, onclick: update }, t(S.lists.updating ? 'updating' : 'update_now'))),
     h('section.card', {}, h('h2', {}, t('lists')), h('p.dim', {}, t('lists_sub')), S.lists.error ? h('p.small.host', {}, S.lists.error) : null,
-      S.sources.map(l => opt(l.name, l.id === 'threats-full' ? t('tif_sub') : null, h('div.row', {}, h('span.kind.small.dim', {}, h('i.dot.' + l.category), t(l.category) + (l.core ? ' · ' + t('needed') : '')), sw(l.on, l.name, v => set('list', [l.id, v]), l.core))))),
+      S.sources.map(l => opt(l.name, l.id === 'threats-full' ? t('tif_sub') : l.id === 'microsoft' ? t('ms_sub') : null, h('div.row', {}, h('span.kind.small.dim', {}, h('i.dot.' + l.category), t(l.category) + (l.core ? ' · ' + t('needed') : '')), sw(l.on, l.name, v => set('list', [l.id, v]), l.core))))),
     sites(t('sites'), t('sites_sub'), S.sites_off, 'site'),
-    h('section.card', {}, h('h2', {}, t('custom')), h('p.dim', {}, t('custom_sub')), rules, h('div.row', {}, h('button.btn', { onclick: async () => { if (await set('custom', rules.value)) toast(t('saved')); } }, t('save'))))));
+    h('section.card', {}, h('h2', {}, t('custom')), h('p.dim', {}, t('custom_sub')), rules, h('div.row', {}, h('button.btn', { onclick: async () => { if (await set('custom', rules.value)) { draft = null; toast(t('saved')); } } }, t('save'))))));
 }
 
 function settings(fresh) {
@@ -563,7 +569,7 @@ function settings(fresh) {
       opt(t('hide_adult'), t('hide_adult_sub'), sw(S.hide_adult, t('hide_adult'), v => set('hide_adult', v))),
       opt(t('hidden_wipe'), t('hidden_wipe_sub'), h('button.btn.bad', { onclick: async () => { if (!await ask(t('hidden_wipe_q'), t('wipe_q_sub'), t('erase'))) return; try { await call('forget', { site: null }); toast(t('hidden_wiped')); } catch (e) { toast(t('failed', e)); } } }, t('erase'))))),
     h('section.card', {}, opt(t('sites_hist'), t('sites_hist_sub'), sw(S.sites_history, t('sites_hist'), async v => { if (!v && !await ask(t('sites_hist_q'), t('sites_hist_q_sub'), t('turn_off'))) return draw(true); await set('sites_history', v); })),
-      opt(t('wipe'), t('wipe_sub'), h('button.btn.bad', { onclick: async () => { if (!await ask(t('wipe_q'), t('wipe_q_sub'), t('wipe'))) return; await call('clear_history'); feed = []; toast(t('wiped')); } }, t('wipe'))),
+      opt(t('wipe'), t('wipe_sub'), h('button.btn.bad', { onclick: async () => { if (!await ask(t('wipe_q'), t('wipe_q_sub'), t('wipe'))) return; try { await call('clear_history'); feed = []; toast(t('wiped')); } catch (e) { toast(t('failed', e)); } } }, t('wipe'))),
       opt(t('limits'), t('limits_sub'), h('span')))));
 }
 
@@ -618,7 +624,7 @@ const PAGES = { home, apps, websites, live, history: days, filters, settings, ab
 let drawing = false, redraw = false;
 async function draw(fresh) {
   // A forced redraw always runs; the regular ones wait for each other.
-  if (drawing && !fresh) { redraw = page === 'live'; return; }
+  if (drawing && !fresh) { redraw = true; return; }
   drawing = true;
   alerts();
   try { await PAGES[page](fresh); } finally { drawing = false; }
@@ -631,7 +637,7 @@ async function tick() {
     if (JSON.stringify([S.lists, up(), S.lang]) !== before) menu();
     await draw();
   } catch (e) { console.error(e); }
-  setTimeout(tick, page === 'live' ? 1000 : 2500);
+  setTimeout(tick, page === 'live' ? 1000 : Math.max(2500, cost * 6));
 }
 $('drawer').addEventListener('click', e => { if (e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left) e.currentTarget.close(); });
 $('welcome').addEventListener('cancel', e => e.preventDefault());

@@ -12,7 +12,8 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{client::legacy::{connect::{dns::Name, HttpConnector}, Client}, rt::{TokioExecutor, TokioTimer}};
 use lru::LruCache;
 use parking_lot::{Mutex, RwLock};
-use std::{collections::HashSet, future::Future, net::{IpAddr, Ipv4Addr, SocketAddr}, num::NonZeroUsize, pin::Pin, sync::Arc, task::{Context, Poll}, time::{Duration, Instant}};
+use futures_util::{stream::FuturesUnordered, StreamExt};
+use std::{collections::{HashSet, VecDeque}, future::Future, net::{IpAddr, Ipv4Addr, SocketAddr}, num::NonZeroUsize, pin::Pin, sync::Arc, task::{Context, Poll}, time::{Duration, Instant}};
 use tokio::{io::AsyncReadExt, net::TcpStream};
 use tokio_rustls::rustls::{self, client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier}, pki_types::{CertificateDer, ServerName, UnixTime}, ClientConfig, DigitallySignedStruct, SignatureScheme};
 
@@ -103,7 +104,10 @@ impl Guard {
         if site.is_empty() || site == host || HOME.iter().any(|h| host.ends_with(h)) || !self.was_outside(site) || self.was_outside(host) || self.proceed.lock().contains(site) { return None; }
         let found = look_up(host.trim_matches(['[', ']']), 0).await.ok()?;
         let first = found.first()?.ip();
-        found.iter().all(|a| is_inside(a.ip())).then_some(Refused::Inside(first))
+        if found.iter().all(|a| is_inside(a.ip())) { return Some(Refused::Inside(first)); }
+        // Remembered, so that the next request on a connection that stays open need not look the name up again.
+        self.outside.lock().put(host.into(), Instant::now());
+        None
     }
 
     async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, Error> {
@@ -135,11 +139,33 @@ impl Guard {
     /// A plain connection, for traffic that is passed on unopened.
     pub async fn connect(&self, host: &str, port: u16) -> Result<TcpStream, Error> {
         let to = self.resolve(host, port).await?;
-        let tcp = tokio::time::timeout(Duration::from_secs(20), TcpStream::connect(&to[..])).await??;
+        let tcp = tokio::time::timeout(Duration::from_secs(20), first_to_answer(to)).await??;
         let _ = tcp.set_nodelay(true);
         // The program behind the shield cannot notice any more that a server is gone, after a change of network for example.
         let _ = socket2::SockRef::from(&tcp).set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(Duration::from_secs(60)));
         Ok(tcp)
+    }
+}
+
+/// Connects to whichever address answers first. Tried strictly in turn, one that swallows everything (IPv6 on many home
+/// networks) would use up all the time there is. Browsers do the same.
+async fn first_to_answer(to: Vec<SocketAddr>) -> std::io::Result<TcpStream> {
+    let kind = to.first().is_some_and(SocketAddr::is_ipv6);
+    let (mut a, mut b): (VecDeque<_>, VecDeque<_>) = to.into_iter().partition(|x| x.is_ipv6() == kind);
+    let mut next = move || { let x = a.pop_front().or_else(|| b.pop_front()); std::mem::swap(&mut a, &mut b); x };
+    let mut going = FuturesUnordered::new();
+    let mut waiting = next();
+    let mut error = std::io::Error::new(std::io::ErrorKind::NotFound, "the name has no address");
+    loop {
+        if going.is_empty() {
+            let Some(x) = waiting.take() else { return Err(error) };
+            going.push(TcpStream::connect(x));
+            waiting = next();
+        }
+        tokio::select! {
+            Some(r) = going.next() => match r { Ok(s) => return Ok(s), Err(e) => error = e },
+            _ = tokio::time::sleep(Duration::from_millis(300)), if waiting.is_some() => if let Some(x) = waiting.take() { going.push(TcpStream::connect(x)); waiting = next(); }
+        }
     }
 }
 
@@ -273,6 +299,18 @@ mod tests {
         let of = |e| std::io::Error::other(std::io::Error::other(rustls::Error::InvalidCertificate(e)));
         assert!(unknown_issuer(&of(rustls::CertificateError::UnknownIssuer)));
         assert!(!unknown_issuer(&of(rustls::CertificateError::Expired)));
+    }
+
+    /// Addresses that never answer (192.0.2.x belongs to nobody) must not hold up the good one.
+    #[tokio::test]
+    async fn a_dead_address_does_not_hold_up_the_others() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (good, t) = (l.local_addr().unwrap(), Instant::now());
+        first_to_answer(vec!["192.0.2.1:9".parse().unwrap(), "192.0.2.2:9".parse().unwrap(), good]).await.unwrap();
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(first_to_answer(vec![]).await.is_err());
+        drop(l);
+        assert!(tokio::time::timeout(Duration::from_secs(10), first_to_answer(vec![good])).await.unwrap().is_err());
     }
 
     #[test]

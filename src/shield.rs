@@ -247,12 +247,23 @@ pub mod tests {
     #[ignore]
     fn important_servers_stay_open() {
         let dir = std::path::PathBuf::from(std::env::var("DHAAL_LISTS").unwrap());
-        let texts: Vec<_> = lists::LISTS.iter().filter_map(|l| Some((l, std::fs::read_to_string(dir.join(format!("{}.txt", l.id))).ok()?))).collect();
+        let texts: Vec<_> = lists::LISTS.iter().filter_map(|l| Some((l, match l.own() { Some(t) => t.into(), None => std::fs::read_to_string(dir.join(format!("{}.txt", l.id))).ok()? }))).collect();
         assert!(texts.len() >= 25, "only {} lists in {dir:?}", texts.len());
         let s = Shield::build(&texts, "", vec![]);
         println!("{} lists, {} rules", texts.len(), s.rules);
         let stopped: Vec<_> = include_str!("important.txt").lines().filter(|l| !l.is_empty() && !l.starts_with('#')).filter_map(|h| s.check_host(h).map(|v| format!("{h}: {} ({})", v.rule, v.list))).collect();
         assert!(stopped.is_empty(), "{stopped:#?}");
+    }
+
+    #[test]
+    fn microsofts_own_counters() {
+        let l = lists::by_id("microsoft").unwrap();
+        let s = Shield::build(&[(l, l.own().unwrap().into())], "", vec![]);
+        assert_eq!(s.rules, 5);
+        // On MSN's own pages too, and for programs whose traffic stays sealed.
+        assert!(matches!(check(&s, "https://c.msn.com/c.gif", "https://www.msn.com/", "image"), Decision::Block(v) if v.category == Category::Tracker));
+        for h in ["pipe.skype.com", "fd.api.iris.microsoft.com", "ris.api.iris.microsoft.com", "otf.msn.com"] { assert!(s.check_host(h).is_some(), "{h}"); }
+        for h in ["www.msn.com", "api.msn.com", "login.live.com", "www.skype.com", "update.microsoft.com", "settings-win.data.microsoft.com"] { assert!(s.check_host(h).is_none(), "{h}"); }
     }
 
     #[test]

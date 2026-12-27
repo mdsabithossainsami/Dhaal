@@ -204,6 +204,7 @@ impl Core {
         let mut texts = vec![];
         let mut oldest = u64::MAX;
         for l in self.wanted() {
+            if let Some(t) = l.own() { texts.push((l, t.to_string())); continue; }
             let f = self.list_file(l);
             let Ok(t) = fs::read(&f) else { continue };
             let age = fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -211,12 +212,14 @@ impl Core {
             texts.push((l, String::from_utf8_lossy(&t).into_owned()));
         }
         let custom = self.settings.read().custom_rules.clone();
-        if texts.is_empty() && !(self.names_only) { return; }
+        // Dhaal's own few rules alone are no shield.
+        let ready = texts.iter().any(|t| t.0.own().is_none());
+        if !ready && !self.names_only { return; }
         let s = Shield::build(&texts, &custom, self.resources());
         let mut st = self.lists.lock();
         st.rules = s.rules;
         st.updated = if oldest == u64::MAX { 0 } else { oldest };
-        st.ready = !texts.is_empty();
+        st.ready = ready;
         *self.net.guard.shield.write() = Arc::new(s);
     }
 
@@ -236,7 +239,7 @@ impl Core {
     /// Downloads lists that are missing or old, then rebuilds the shield.
     pub async fn update_lists(self: &Arc<Self>, force: bool) -> Result<()> {
         let _one_at_a_time = self.updating.lock().await;
-        let todo: Vec<_> = self.wanted().into_iter().filter(|l| force || self.stale(l)).collect();
+        let todo: Vec<_> = self.wanted().into_iter().filter(|l| l.own().is_none() && (force || self.stale(l))).collect();
         if todo.is_empty() && self.lists.lock().ready && (self.names_only || self.dir.join("resources.json").exists()) { return Ok(()); }
         self.lists.lock().updating = true;
         let mut jobs = tokio::task::JoinSet::new();

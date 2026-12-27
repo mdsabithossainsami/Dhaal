@@ -71,7 +71,8 @@ fn state(s: State<Shell>) -> Value {
     let c = &s.core;
     let trusted = s.check_certificate();
     let lists = c.lists.lock().clone();
-    let set = c.settings.read();
+    // A copy: what follows asks the system, and a change waiting meanwhile would hold up all traffic.
+    let set = c.settings.read().clone();
     json!({
         "enabled": set.enabled, "onboarded": set.onboarded, "https": set.https, "trusted": trusted, "deep_all": set.deep_all,
         "gpc": set.gpc, "autostart": set.autostart, "lang": set.lang, "sites_off": set.sites_off, "sealed": set.sealed,
@@ -103,7 +104,7 @@ async fn pulse(s: State<'_, Shell>, since: u64, after: u64) -> Out<stats::Pulse>
 #[tauri::command]
 async fn app_detail(s: State<'_, Shell>, id: String, since: u64) -> Out<Value> {
     let browser = Procs::is_browser(&id);
-    let set = s.core.settings.read();
+    let set = s.core.settings.read().clone();
     let row = s.core.stats.apps(since, u64::MAX).map_err(text)?.into_iter().find(|a| a.id == id);
     Ok(json!({
         "row": row, "counting": set.counting.get(&id),

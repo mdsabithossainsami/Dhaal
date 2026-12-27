@@ -62,6 +62,9 @@ pub struct Stats {
     counting: RwLock<BTreeMap<String, Counting>>,
     /// Program, server and kind: when it was last counted, and how many tries there have been.
     repeats: Mutex<HashMap<(String, String, &'static str), (u64, u64)>>,
+    /// The sums of everything on disk, so that they are not added up anew after every catch. Used only while `db` is
+    /// held, and emptied by whatever changes the table.
+    ever: Mutex<Option<Totals>>,
     /// Rings after every catch, so that the window can show it at once.
     pub news: tokio::sync::Notify,
 }
@@ -138,6 +141,10 @@ pub fn local_day(t: u64) -> u64 {
     ((t as i64 + off).div_euclid(86_400) * 86_400 - off).max(0) as u64
 }
 
+/// The start of the hour, by this PC's clock. Where that is half an hour off (India, Iran), a day does not begin with one of UTC's.
+fn local_hour(t: u64) -> u64 { hour_at(t, offset(t)) }
+fn hour_at(t: u64, off: i64) -> u64 { ((t as i64 + off).div_euclid(3600) * 3600 - off).max(0) as u64 }
+
 pub const KEEP_DAYS: u64 = 90;
 fn sql(t: u64) -> i64 { t.min(i64::MAX as u64) as i64 }
 
@@ -191,7 +198,7 @@ impl Stats {
         Self::drop_old(&db, now())?;
         // As it was left. If the settings have been lost since, `count_like` sees the difference.
         let counting = db.prepare("SELECT id FROM quiet")?.query_map([], |r| Ok((r.get(0)?, Counting::Quiet)))?.collect::<Result<BTreeMap<_, _>, _>>()?;
-        Ok(Self { db: Mutex::new(db), pending: Default::default(), live: Default::default(), seq: AtomicU64::new(1), keep_sites: AtomicBool::new(false), hidden: Default::default(), counting: RwLock::new(counting), repeats: Default::default(), news: Default::default() })
+        Ok(Self { db: Mutex::new(db), pending: Default::default(), live: Default::default(), seq: AtomicU64::new(1), keep_sites: AtomicBool::new(false), hidden: Default::default(), counting: RwLock::new(counting), repeats: Default::default(), ever: Default::default(), news: Default::default() })
     }
 
     /// Takes over how repeated tries are counted. Programs that are not to be shown leave the totals at once, with all
@@ -206,13 +213,18 @@ impl Stats {
             for (id, _) in how.iter().filter(|h| *h.1 == Counting::Quiet) { tx.execute("INSERT INTO quiet VALUES(?1)", [id])?; }
             tx.commit()
         })();
+        *self.ever.lock() = None;
         *self.counting.write() = how.clone();
         self.repeats.lock().clear();
         self.live.lock().retain(|e| how.get(&e.app) != Some(&Counting::Quiet));
     }
 
     /// Dhaal may run for months without a restart, so this is also called once a day.
-    pub fn tidy(&self) -> anyhow::Result<()> { Self::drop_old(&self.db.lock(), now()) }
+    pub fn tidy(&self) -> anyhow::Result<()> {
+        let db = self.db.lock();
+        *self.ever.lock() = None;
+        Self::drop_old(&db, now())
+    }
 
     /// Rows older than `KEEP_DAYS` go; only their sums stay, for the count since the first day.
     /// All of it or nothing: stopped half-way, the same rows would be added to the sums twice.
@@ -235,7 +247,7 @@ impl Stats {
     pub fn plain(&self, app: &App) {
         let mut p = self.pending.lock();
         p.apps.entry(app.id.clone()).or_insert_with(|| (app.name.clone(), app.path.clone()));
-        p.hours.entry((now() / 3600 * 3600, app.id.clone())).or_default().requests += 1;
+        p.hours.entry((local_hour(now()), app.id.clone())).or_default().requests += 1;
     }
 
     /// A request that a filter list knows. `blocked` is false when it was let through on the user's wish.
@@ -274,11 +286,12 @@ impl Stats {
         {
             let mut p = self.pending.lock();
             p.apps.entry(app.id.clone()).or_insert_with(|| (app.name.clone(), app.path.clone()));
-            let c = p.hours.entry((t / 3600 * 3600, app.id.clone())).or_default();
+            let hour = local_hour(t);
+            let c = p.hours.entry((hour, app.id.clone())).or_default();
             c.requests += requests;
             c.blocked += blocked as u64;
             *match category { Category::Ad => &mut c.ads, Category::Tracker => &mut c.trackers, Category::Malware => &mut c.malware, Category::Annoyance => &mut c.annoyances } += 1;
-            if saved != Saved::default() && !quiet { p.saved.entry(t / 3600 * 3600).or_default().add(saved); }
+            if saved != Saved::default() && !quiet { p.saved.entry(hour).or_default().add(saved); }
             if !hidden {
                 let h = p.hosts.entry((app.id.clone(), host.into(), category.as_str())).or_default();
                 h.0 += 1;
@@ -309,6 +322,7 @@ impl Stats {
         let p = std::mem::take(&mut *self.pending.lock());
         if p.hours.is_empty() { return Ok(()); }
         let r = Self::write(&mut db, &p);
+        *self.ever.lock() = None;
         // A full or busy disk must not lose counts: they wait for the next try.
         if r.is_err() { self.pending.lock().add(p); }
         r
@@ -365,7 +379,7 @@ impl Stats {
         let seq = self.newest();
         let db = self.db.lock();
         let sum = |since: u64| -> anyhow::Result<Totals> {
-            let mut t = db.prepare_cached(&format!("SELECT {SUMS} FROM hour WHERE at >= ?1 AND {SHOWN}"))?.query_row([sql(since)], |r| totals(r, 0))?;
+            let mut t = if since == 0 { self.ever(&db)? } else { Self::from(&db, since)? };
             let how = self.counting.read();
             for ((at, app), c) in &self.pending.lock().hours {
                 if *at < since || how.get(app) == Some(&Counting::Quiet) { continue; }
@@ -375,6 +389,14 @@ impl Stats {
         };
         let life = Self::life_of(&db, &sum(0)?);
         Ok(Pulse { seq, totals: sum(since)?, life, saved: self.saved_of(&db, since, u64::MAX)?, saved_all: self.saved_of(&db, 0, u64::MAX)?, events: self.live(after) })
+    }
+
+    fn from(db: &Connection, since: u64) -> anyhow::Result<Totals> { Ok(db.prepare_cached(&format!("SELECT {SUMS} FROM hour WHERE at >= ?1 AND {SHOWN}"))?.query_row([sql(since)], |r| totals(r, 0))?) }
+
+    fn ever(&self, db: &Connection) -> anyhow::Result<Totals> {
+        let mut e = self.ever.lock();
+        if e.is_none() { *e = Some(Self::from(db, 0)?); }
+        Ok(e.clone().unwrap_or_default())
     }
 
     /// Grows with every catch.
@@ -388,7 +410,7 @@ impl Stats {
     pub fn apps(&self, since: u64, until: u64) -> anyhow::Result<Vec<AppRow>> {
         self.flush()?;
         let db = self.db.lock();
-        let mut q = db.prepare_cached(&format!("SELECT a.id, a.name, a.path, a.last, (SELECT count(DISTINCT host) FROM host WHERE app=a.id AND day >= ?2 AND day < ?3), a.id IN (SELECT id FROM quiet), {SUMS} FROM hour h JOIN app a ON a.id=h.app WHERE h.at >= ?1 AND h.at < ?3 GROUP BY a.id ORDER BY sum(ads)+sum(trackers)+sum(malware)+sum(annoyances) DESC, sum(requests) DESC"))?;
+        let mut q = db.prepare_cached(&format!("SELECT a.id, a.name, a.path, a.last, coalesce(n.hosts,0), a.id IN (SELECT id FROM quiet), {SUMS} FROM hour h JOIN app a ON a.id=h.app LEFT JOIN (SELECT app, count(DISTINCT host) hosts FROM host WHERE day >= ?2 AND day < ?3 GROUP BY app) n ON n.app=a.id WHERE h.at >= ?1 AND h.at < ?3 GROUP BY a.id ORDER BY sum(ads)+sum(trackers)+sum(malware)+sum(annoyances) DESC, sum(requests) DESC"))?;
         let rows = q.query_map(params![since as i64, local_day(since) as i64, sql(until)], |r| Ok(AppRow { id: r.get(0)?, name: r.get(1)?, path: r.get(2)?, last: r.get::<_, i64>(3)? as u64, hosts: r.get::<_, i64>(4)? as u64, quiet: r.get(5)?, t: totals(r, 6)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -417,8 +439,9 @@ impl Stats {
     }
 
     pub fn life(&self) -> anyhow::Result<Life> {
-        let now = self.totals(0, u64::MAX)?;
-        Ok(Self::life_of(&self.db.lock(), &now))
+        self.flush()?;
+        let db = self.db.lock();
+        Ok(Self::life_of(&db, &self.ever(&db)?))
     }
 
     /// Erases every row that names a site for which `which` says yes. The totals stay: they name nobody.
@@ -453,6 +476,7 @@ impl Stats {
         self.live.lock().retain(|e| e.app != id);
         let tx = db.transaction()?;
         for table in ["hour", "host"] { tx.execute(&format!("DELETE FROM {table} WHERE app=?1"), [id])?; }
+        *self.ever.lock() = None;
         Ok(tx.commit()?)
     }
 
@@ -482,8 +506,10 @@ impl Stats {
     pub fn clear(&self) -> anyhow::Result<()> {
         *self.pending.lock() = Default::default();
         self.live.lock().clear();
-        self.db.lock().execute_batch("DELETE FROM hour; DELETE FROM host; DELETE FROM app; DELETE FROM site; DELETE FROM saved; DELETE FROM life; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
-        self.db.lock().execute("INSERT INTO life VALUES('since', ?1), ('saved_since', ?1)", [now() as i64])?;
+        let db = self.db.lock();
+        *self.ever.lock() = None;
+        db.execute_batch("DELETE FROM hour; DELETE FROM host; DELETE FROM app; DELETE FROM site; DELETE FROM saved; DELETE FROM life; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        db.execute("INSERT INTO life VALUES('since', ?1), ('saved_since', ?1)", [now() as i64])?;
         Ok(())
     }
 }
@@ -500,6 +526,41 @@ mod tests {
         let s = Stats::open(&dir).unwrap();
         assert_eq!(s.totals(0, u64::MAX).unwrap(), Totals::default());
         assert!(dir.join("stats.broken.db").exists());
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_day_begins_at_midnight_everywhere() {
+        // Half past midnight UTC: 06:30 in Dhaka, 06:00 in Delhi (+5:30).
+        let t = 1_800_000_000 / 86_400 * 86_400 + 1800;
+        assert_eq!((hour_at(t, 0), hour_at(t, 6 * 3600), hour_at(t, 19_800)), (t - 1800, t - 1800, t));
+        // The first minute of a day in Delhi belongs to that day, not to the hour before.
+        let midnight = t - 1800 - 19_800;
+        assert_eq!((hour_at(midnight + 60, 19_800), hour_at(midnight - 60, 19_800)), (midnight, midnight - 3600));
+    }
+
+    #[test]
+    fn the_sum_of_everything_is_never_an_old_one() {
+        let dir = std::env::temp_dir().join(format!("dhaal-ever-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Stats::open(&dir).unwrap();
+        let app = |id: &str| App { id: id.into(), name: id.into(), path: id.into(), browser: true };
+        let hit = |id: &str, host: &str| s.hit(&app(id), host, "script", Category::Ad, true, "r", "l", "");
+        let ever = || { let p = s.pulse(0, u64::MAX).unwrap().life.blocked; s.flush().unwrap(); assert_eq!((s.pulse(0, u64::MAX).unwrap().life.blocked, s.life().unwrap().blocked), (p, p)); p };
+        assert_eq!(ever(), 0);
+        hit("a", "x.com"); hit("a", "y.com"); hit("b", "x.com");
+        assert_eq!(ever(), 3);
+        let hosts: BTreeMap<String, u64> = s.apps(0, u64::MAX).unwrap().into_iter().map(|a| (a.id, a.hosts)).collect();
+        assert_eq!(hosts, BTreeMap::from([("a".into(), 2), ("b".into(), 1)]));
+        s.count_like(&BTreeMap::from([("b".into(), Counting::Quiet)]));
+        assert_eq!(ever(), 2);
+        s.count_like(&BTreeMap::new());
+        assert_eq!(ever(), 3);
+        s.forget_app("a").unwrap();
+        assert_eq!(ever(), 1);
+        s.clear().unwrap();
+        assert_eq!(ever(), 0);
         drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }

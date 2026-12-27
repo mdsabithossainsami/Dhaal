@@ -51,6 +51,11 @@ pub struct ListDef {
     pub core: bool,
 }
 
+impl ListDef {
+    /// The text of a list that is part of Dhaal and is never downloaded.
+    pub fn own(&self) -> Option<&'static str> { (self.id == "microsoft").then_some(MICROSOFT) }
+}
+
 const fn rules(id: &'static str, name: &'static str, url: &'static str, category: Category, trusted: bool, default_on: bool, core: bool) -> ListDef {
     ListDef { id, name, url, category, kind: Kind::Rules, trusted, default_on, core }
 }
@@ -64,7 +69,13 @@ const fn addresses(id: &'static str, name: &'static str, url: &'static str, kind
     ListDef { id, name, url, category: Category::Malware, kind, trusted: false, default_on: true, core: false }
 }
 
+/// Dhaal's own short list: servers of Microsoft that only count and advertise, and that the other lists leave out.
+/// The last two bring the "suggestions" of Windows, and with them the changing pictures of the lock screen.
+const MICROSOFT: &str = "||c.msn.com^\n||otf.msn.com^\n||pipe.skype.com^\n||fd.api.iris.microsoft.com^\n||ris.api.iris.microsoft.com^\n";
+
 pub const LISTS: &[ListDef] = &[
+    // Full rules, so that MSN's own pages do not get past them either.
+    rules("microsoft", "Dhaal: more Microsoft trackers", "", Category::Tracker, false, true, false),
     rules("easylist", "EasyList", "https://easylist.to/easylist/easylist.txt", Category::Ad, false, true, true),
     rules("ubo-filters", "uBlock filters – Ads", "https://ublockorigin.github.io/uAssets/filters/filters.min.txt", Category::Ad, true, true, true),
     rules("ubo-quick", "uBlock filters – Quick fixes", "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt", Category::Ad, true, true, true),

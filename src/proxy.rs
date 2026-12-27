@@ -495,7 +495,7 @@ async fn forward(c: Conn, mut req: Request<Incoming>, send_url: String, url: Str
         if let Ok(v) = HeaderValue::from_bytes(&all) { h.insert(header::COOKIE, v); }
     }
     let replace: Vec<_> = if filter { checked.as_ref().map(|r| shield.rewriter.replace_rules(r)).unwrap_or_default() } else { vec![] };
-    let change = filter && head.method == Method::GET && is_page || !replace.is_empty();
+    let change = filter && head.method == Method::GET && is_page || !replace.is_empty() && head.method != Method::HEAD;
     if change {
         // A "not modified" answer would leave an old copy with an old script in it.
         for n in [header::IF_NONE_MATCH, header::IF_MODIFIED_SINCE, header::RANGE, header::IF_RANGE] { h.remove(n); }
@@ -711,7 +711,13 @@ fn streamed(first: Vec<Bytes>, rest: Reader) -> Body {
 async fn read_some(r: &mut Reader, buf: &mut BytesMut, max: usize, mut done: impl FnMut(&[u8]) -> bool) -> io::Result<bool> {
     while buf.len() < max {
         buf.reserve(32 * 1024);
-        if r.read_buf(buf).await? == 0 { return Ok(true); }
+        match r.read_buf(buf).await {
+            Ok(0) => return Ok(true),
+            Ok(_) => {}
+            // Said to be compressed, and then there is nothing at all.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && buf.is_empty() => return Ok(true),
+            Err(e) => return Err(e),
+        }
         if done(buf) { return Ok(false); }
     }
     Ok(false)
@@ -779,7 +785,8 @@ async fn page_response(c: &Conn, mut head: http::response::Parts, body: Incoming
     let ascii = |b: &[u8]| -> String { b.iter().map(|b| if b.is_ascii() { *b as char } else { '?' }).collect() };
     let read = if whole { read_some(&mut r, &mut buf, MAX_PAGE, |_| false).await } else { read_some(&mut r, &mut buf, 512 * 1024, |b| page::insert_at(&ascii(b), false).is_some()).await };
     let Ok(ended) = read else { return status(StatusCode::BAD_GATEWAY) };
-    if buf.is_empty() || buf.starts_with(&[0xff, 0xfe]) || buf.starts_with(&[0xfe, 0xff]) { return Response::from_parts(head, streamed(vec![buf.freeze()], r)); }
+    if buf.is_empty() && ended { return Response::from_parts(head, empty()); }
+    if buf.starts_with(&[0xff, 0xfe]) || buf.starts_with(&[0xfe, 0xff]) { return Response::from_parts(head, streamed(vec![buf.freeze()], r)); }
 
     let mut buf = buf.freeze();
     if whole && ended {
@@ -843,6 +850,7 @@ mod tests {
                 return Ok::<_, std::convert::Infallible>(a);
             }
             if r.uri().query() == Some("page") { let mut a = Response::new(full("<html><head></head>hello</html>")); a.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html")); return Ok(a); }
+            if r.uri().query() == Some("empty") { let mut a = Response::new(full("")); a.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html")); a.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip")); return Ok(a); }
             if r.uri().query() == Some("file") { let mut a = Response::new(full("x")); a.headers_mut().insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment; filename=\"bill.pdf.exe\"")); a.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream")); return Ok(a); }
             Ok(Response::new(full(match r.uri().query() { Some("ads") => r#"{"adPlacements":[{"a":1}],"adPlacements":[{"a":2}]}"#, Some("none") => r#"{"adPlacements":[]}"#, _ => "ok" })))
         }))); } });
@@ -890,6 +898,19 @@ mod tests {
         }
         // Chrome says "like Gecko", and understands silence.
         assert_eq!(ask_with(&mut io, &ad, "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\r\n").await, "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Some servers call an empty answer compressed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_empty_page_is_no_failure() {
+        let (_core, port, dir) = started("empty").await;
+        let origin = format!("http://127.0.0.1:{}", server().await);
+        for (method, path) in [("GET", "/?empty"), ("HEAD", "/?empty"), ("GET", "/player?empty"), ("HEAD", "/player?empty")] {
+            let mut io = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let a = ask_with(&mut io, &format!("{method} {origin}{path}"), if path == "/?empty" { "Accept: text/html\r\nConnection: close\r\n" } else { "Accept: */*\r\nConnection: close\r\n" }).await;
+            assert!(a.starts_with("HTTP/1.1 200"), "{method} {path}: {a}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
