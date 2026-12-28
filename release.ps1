@@ -56,7 +56,10 @@ if ($Linux) {
   if (-not $run) { throw "There is no good run on GitHub for this commit. Push it and wait for the run." }
   if (Test-Path dist) { Get-ChildItem dist -Directory -Filter 'packages-*' | Remove-Item -Recurse }
   & $Gh run download $run.databaseId --repo mdsabithossainsami/Dhaal --pattern 'packages-*' --dir dist; Must 'Fetching the Linux packages'
-  foreach ($p in Get-ChildItem dist\packages-* -Recurse -File | Where-Object Extension -ne '.sig') { & target\release\sign.exe $Key $tag $p.FullName; Must "Signing $($p.Name)"; $files += $p.FullName, "$($p.FullName).sig" }
+  # Folder by folder: a wildcard together with -Recurse finds nothing.
+  $packages = Get-ChildItem dist -Directory -Filter 'packages-*' | Get-ChildItem -Recurse -File | Where-Object Extension -ne '.sig'
+  if (-not $packages) { throw 'The run on GitHub had no Linux packages.' }
+  foreach ($p in $packages) { & target\release\sign.exe $Key $tag $p.FullName; Must "Signing $($p.Name)"; $files += $p.FullName, "$($p.FullName).sig" }
 }
 $notes += "`n`n" + (Which-File $tag ($files | Split-Path -Leaf))
 "Ready: $($files.Count / 2) signed files, $version, tag $tag"
