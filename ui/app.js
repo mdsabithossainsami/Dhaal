@@ -155,7 +155,7 @@ async function news() {
       askAgain = false;
       const of = range, first = !lastSeq, p = await call('pulse', { since: span().since, after: lastSeq }), more = take(p.events);
       if (page !== 'home') break;
-      if (theStage && !first) theStage.caught(more.filter(e => e.blocked).map(e => e.category));
+      if (theStage && !first) theStage.caught(more);
       showTotal(p, of);
     } while (askAgain);
   } catch (e) { console.error(e); } finally { asking = false; }
@@ -357,7 +357,7 @@ async function home(fresh) {
   keep($('hero'), JSON.stringify([standing().slice(0, 2), S.lang, up(), S.theme]), () => [hero()]);
   notes();
   const first = !lastSeq, more = await pull();
-  if (theStage && !first) theStage.caught(more.filter(e => e.blocked).map(e => e.category));
+  if (theStage && !first) theStage.caught(more);
   const of = range, o = shown(await overview(span()));
   if (page !== 'home' || of !== range || !$('total')) return;
   showTotal(o, of);

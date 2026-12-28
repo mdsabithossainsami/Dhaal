@@ -9,8 +9,7 @@ use tokio::signal::unix::{signal, SignalKind};
 /// Loads the lists and keeps them fresh.
 pub fn keep_lists(core: Arc<Core>) {
     tokio::spawn(async move {
-        let first = core.clone();
-        let _ = tokio::task::spawn_blocking(move || first.load_lists()).await;
+        core.opened().await;
         loop {
             let ok = core.update_lists(false).await.is_ok() && core.lists.lock().error.is_none();
             tokio::time::sleep(Duration::from_secs(if ok { 1800 } else { 60 })).await;
@@ -67,6 +66,7 @@ pub async fn run(dir: &Path, version: &'static str, desktop: bool) -> Result<()>
         }
         true
     }) })?;
+    core.open();
     tokio::spawn(proxy::serve(core.clone(), listener));
     if desktop { let _ = system::start_watchdog(); if core.settings.read().enabled { system::turn_on(dir, port)?; } }
     println!("Dhaal {version} is on at http://127.0.0.1:{port}{}", if desktop { "" } else { " (the desktop's proxy setting was left alone)" });

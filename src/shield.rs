@@ -25,7 +25,7 @@ pub struct Shield {
     engine: Engine,
     sources: Vec<&'static ListDef>,
     /// Server name -> place in `domain_lists`.
-    domains: HashMap<u64, u8, BuildHasherDefault<DefaultHasher>>,
+    domains: Domains,
     domain_lists: Vec<&'static ListDef>,
     /// (first, last, place in `domain_lists`), sorted and apart from each other.
     addresses: Vec<(u32, u32, u8)>,
@@ -33,6 +33,8 @@ pub struct Shield {
     pub rewriter: Rewriter,
     pub rules: usize,
 }
+
+type Domains = HashMap<u64, u8, BuildHasherDefault<DefaultHasher>>;
 
 /// Sorts, and joins what overlaps, so that a look-up needs only the nearest entry.
 fn joined(mut v: Vec<(u32, u32, u8)>) -> Vec<(u32, u32, u8)> {
@@ -51,29 +53,45 @@ impl Shield {
     pub fn empty() -> Self { Self::build(&[], "", vec![]) }
 
     pub fn build(texts: &[(&'static ListDef, String)], custom: &str, resources: Vec<Resource>) -> Self {
-        // Debug info keeps each rule's text and list, which is what lets the app say what a request was.
-        let mut set = FilterSet::new(true);
-        let (mut sources, mut domain_lists, mut domains, mut rewriter, mut rules) = (vec![], vec![], HashMap::default(), Rewriter::default(), 0);
-        let (mut addresses, mut networks) = (vec![], vec![]);
-        for (def, text) in texts {
-            if def.kind != Kind::Rules {
-                domain_lists.push(*def);
-                let me = domain_lists.len() as u8 - 1;
-                if matches!(def.kind, Kind::Addresses | Kind::Networks) {
-                    let into = if def.kind == Kind::Networks { &mut networks } else { &mut addresses };
-                    let before = into.len();
-                    into.extend(text.lines().filter_map(lists::network).map(|(a, b)| (a, b, me)));
-                    rules += into.len() - before;
-                    continue;
-                }
-                for d in text.lines().filter_map(lists::server) {
-                    rules += 1;
-                    // On two lists, the warning about danger is the one that counts, and then the one that is stopped in more places.
-                    let at = domains.entry(hash(d)).or_insert(me);
-                    if def.category == Category::Malware || def.kind == Kind::Disguised && domain_lists[*at as usize].category != Category::Malware { *at = me; }
-                }
+        // Side by side, because at the start of the PC all traffic waits for this.
+        let ((engine, sources, rewriter, page_rules), (domains, domain_lists, addresses, networks, names)) = std::thread::scope(|s| {
+            let rules = s.spawn(|| Self::rules_of(texts, custom, resources));
+            let names = Self::names_of(texts);
+            (rules.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), names)
+        });
+        let rules = page_rules + names;
+        Self { engine, sources, domains, domain_lists, addresses: joined(addresses), networks: joined(networks), rewriter, rules }
+    }
+
+    /// The lists of servers.
+    #[allow(clippy::type_complexity)]
+    fn names_of(texts: &[(&'static ListDef, String)]) -> (Domains, Vec<&'static ListDef>, Vec<(u32, u32, u8)>, Vec<(u32, u32, u8)>, usize) {
+        let (mut domain_lists, mut domains, mut addresses, mut networks, mut rules) = (vec![], Domains::default(), vec![], vec![], 0);
+        for (def, text) in texts.iter().filter(|t| t.0.kind != Kind::Rules) {
+            domain_lists.push(*def);
+            let me = domain_lists.len() as u8 - 1;
+            if matches!(def.kind, Kind::Addresses | Kind::Networks) {
+                let into = if def.kind == Kind::Networks { &mut networks } else { &mut addresses };
+                let before = into.len();
+                into.extend(text.lines().filter_map(lists::network).map(|(a, b)| (a, b, me)));
+                rules += into.len() - before;
                 continue;
             }
+            for d in text.lines().filter_map(lists::server) {
+                rules += 1;
+                // On two lists, the warning about danger is the one that counts, and then the one that is stopped in more places.
+                let at = domains.entry(hash(d)).or_insert(me);
+                if def.category == Category::Malware || def.kind == Kind::Disguised && domain_lists[*at as usize].category != Category::Malware { *at = me; }
+            }
+        }
+        (domains, domain_lists, addresses, networks, rules)
+    }
+
+    /// The lists of full rules, and the user's own.
+    fn rules_of(texts: &[(&'static ListDef, String)], custom: &str, resources: Vec<Resource>) -> (Engine, Vec<&'static ListDef>, Rewriter, usize) {
+        // Debug info keeps each rule's text and list, which is what lets the app say what a request was.
+        let (mut set, mut sources, mut rewriter, mut rules) = (FilterSet::new(true), vec![], Rewriter::default(), 0);
+        for (def, text) in texts.iter().filter(|t| t.0.kind == Kind::Rules) {
             let text = lists::preprocess(text);
             rules += text.lines().filter(|l| !l.starts_with('!') && !l.trim().is_empty()).count();
             rewriter.add_list(def, &text);
@@ -89,7 +107,7 @@ impl Shield {
         // Rules must stay unfused, otherwise a match cannot be traced back to its list.
         let mut engine = Engine::new_with_filter_set_no_optimize(set);
         engine.use_resources(resources);
-        Self { engine, sources, domains, domain_lists, addresses: joined(addresses), networks: joined(networks), rewriter, rules }
+        (engine, sources, rewriter, rules)
     }
 
     pub fn request(url: &str, source: &str, kind: &str, method: &str) -> Option<Request> {

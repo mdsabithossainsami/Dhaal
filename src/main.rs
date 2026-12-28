@@ -369,8 +369,7 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 fn background(app: AppHandle, core: Arc<Core>) {
     let c = core.clone();
     tauri::async_runtime::spawn(async move {
-        let first = c.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || first.load_lists()).await;
+        c.opened().await;
         loop {
             let ok = c.update_lists(false).await.is_ok() && c.lists.lock().error.is_none();
             tokio::time::sleep(Duration::from_secs(if ok { 1800 } else { 120 })).await;
@@ -467,6 +466,9 @@ fn main() {
     }
     let sandbox = after("--sandbox");
     let hidden = args.iter().any(|a| a == "--hidden");
+    // Windows' own list of start-up apps has the last word, even though this start did not come from there.
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--sign-in") && system::start_refused() { return; }
     let quit_only = args.iter().any(|a| a == "--quit");
     let dir = sandbox.clone().map_or_else(data_dir, PathBuf::from);
 
@@ -481,13 +483,14 @@ fn main() {
     let mut b = tauri::Builder::default();
     // A second start only brings the first one's window up.
     #[cfg(windows)]
-    if sandbox.is_none() { b = b.plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { app.exit(0) } else { show(app) })); }
+    if sandbox.is_none() { b = b.plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|a| a == "--quit") { app.exit(0) } else if !args.iter().any(|a| a == "--hidden") { show(app) })); }
     let app = b
         .invoke_handler(tauri::generate_handler![state, overview, pulse, app_detail, live, icon, change, trust, renew, untrust, update, clear_history, forget, forget_app, reconnect, open, check_update, install_update, cover, caption, quit])
         .setup(move |app| {
             // No other copy was running, so there is nothing to stop.
             if quit_only { std::process::exit(0); }
             let core = Arc::new(Core::new(&dir)?);
+            core.open();
             let shell = Shell { core: core.clone(), sandbox: sandbox.is_some(), error: Default::default() };
             // Added by the installer, after its terms were accepted: the first start need not ask again.
             if shell.check_certificate() && sandbox.is_none() && !shell.core.settings.read().onboarded { let _ = shell.core.change(|x| x.https = true); }
@@ -512,7 +515,8 @@ fn main() {
             }
             let _ = shell.apply();
             // Dhaal may have been installed into another folder since; Windows has to start it from there.
-            if !shell.sandbox && core.settings.read().autostart { let _ = system::set_autostart(true); }
+            // Beside the start, because Windows takes a moment to answer.
+            if !shell.sandbox && core.settings.read().autostart { std::thread::spawn(|| system::set_autostart(true)); }
             app.manage(shell);
             let h = app.handle();
             let (on, tip) = tray_look(&core);

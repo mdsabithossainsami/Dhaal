@@ -96,6 +96,7 @@ fn tool_stopped(c: &Conn, req: &Request<Incoming>) -> bool {
 
 async fn first_hop(c: Conn, req: Request<Incoming>) -> Answer {
     let ours = req.method() != Method::CONNECT && req.uri().scheme_str() != Some("http");
+    if !ours && c.core.active() { c.core.opened().await; }
     if !ours && tool_stopped(&c, &req) { return Ok(status(StatusCode::FORBIDDEN)); }
     if req.method() == Method::CONNECT { return Ok(connect(c, req).await); }
     if !ours {
@@ -898,6 +899,32 @@ mod tests {
         }
         // Chrome says "like Gecko", and understands silence.
         assert_eq!(ask_with(&mut io, &ad, "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36\r\n").await, "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// When the PC starts, programs ask before the lists have been read. They wait that moment instead of slipping through.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_slips_through_while_the_lists_are_read() {
+        let dir = std::env::temp_dir().join(format!("dhaal-opening-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("lists")).unwrap();
+        // Long enough to take a moment.
+        let many: String = (0..60_000).map(|i| format!("||t{i}.example^\n")).collect();
+        std::fs::write(dir.join("lists/ubo-filters.txt"), many + "||ads.example^\n").unwrap();
+        let core = Arc::new(Core::new(&dir).unwrap());
+        core.open();
+        let l = bind(0).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(serve(core.clone(), l));
+        assert!(!core.lists.lock().ready, "read before the question came");
+        // The script with the proxy's address does not wait, or Windows would go around.
+        let mut io = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        assert!(ask(&mut io, "GET /dhaal.pac").await.contains("FindProxyForURL"));
+        let mut io = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        assert!(ask(&mut io, "CONNECT ads.example:443").await.contains(" 403 "));
+        assert_eq!(counts(&core).blocked, 1);
+        let t = Instant::now();
+        core.opened().await;
+        assert!(t.elapsed() < Duration::from_millis(100));
         let _ = std::fs::remove_dir_all(dir);
     }
 

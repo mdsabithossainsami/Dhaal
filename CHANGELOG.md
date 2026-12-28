@@ -2,6 +2,8 @@
 
 ## 26.12.7
 
+- **The shield is up right after you sign in.** Windows holds start-up programs back for up to a minute, and trackers used that time. With *Start with Windows* on, Dhaal now starts at once, and what programs ask for waits the few seconds until the filters are read
+- **The big shield shows what really happens.** Every catch is one small ball that strikes the wheel and drives it on. Many at once make a storm, and when nothing comes the wheel turns slowly
 - **More Microsoft trackers are stopped**: five servers of MSN, Skype and Windows that only count and advertise. If the picture on your lock screen no longer changes by itself, switch off *Dhaal: more Microsoft trackers* under Filters
 - **Quicker with a long history**: the numbers and the list of apps add up several times faster, and the window asks less often when there is much to add up
 - **Connections no longer wait for a dead address.** If one address of a server does not answer, Dhaal tries the next one right away

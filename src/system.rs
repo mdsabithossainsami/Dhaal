@@ -66,7 +66,66 @@ pub fn turn_off(dir: &Path) -> Result<()> {
 /// Is Windows really sending traffic to the shield on `port`?
 pub fn is_on(port: u16) -> bool { read_proxy().is_ok_and(|p| p.flags & PROXY_TYPE_AUTO_PROXY_URL != 0 && p.pac.starts_with(&format!("http://127.0.0.1:{port}/dhaal.pac"))) }
 
-pub fn set_autostart(on: bool) -> Result<()> { registry(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), w!("Dhaal"), on.then_some("--hidden")) }
+/// Windows holds the programs of its start-up list back for up to a minute after the sign-in, and until then nothing would be
+/// blocked. A task starts at once. The entry in the list stays: it is what people see in the Task Manager, and it still
+/// starts Dhaal if there is no task. Whoever comes second leaves again.
+pub fn set_autostart(on: bool) -> Result<()> {
+    registry(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), w!("Dhaal"), on.then_some("--hidden"))?;
+    if let Err(e) = sign_in_task(on) { eprintln!("the task for the sign-in: {e:#}"); }
+    Ok(())
+}
+
+/// Dhaal was switched off under "Startup apps" in Windows.
+pub fn start_refused() -> bool {
+    let (mut v, mut n) = ([0u8; 12], 12u32);
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"), w!("Dhaal"), RRF_RT_REG_BINARY, None, Some(v.as_mut_ptr() as _), Some(&mut n)) };
+    // Even: on. Odd: off.
+    r.is_ok() && n > 0 && v[0] & 1 == 1
+}
+
+fn sign_in_task(on: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    let user = std::env::var("USERNAME")?;
+    // Each person who uses this PC has a task of their own.
+    let name = format!("Dhaal ({user})");
+    let run = |args: &[&str]| -> Result<bool> {
+        let tool = Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32\\schtasks.exe");
+        Ok(std::process::Command::new(tool).args(args).creation_flags(0x0800_0000).output()?.status.success())
+    };
+    if !on {
+        if run(&["/Query", "/TN", &name])? && !run(&["/Delete", "/TN", &name, "/F"])? { anyhow::bail!("not removed"); }
+        return Ok(());
+    }
+    let xml = task_xml(&format!("{}\\{user}", std::env::var("USERDOMAIN")?), &std::env::current_exe()?.to_string_lossy());
+    let file = std::env::temp_dir().join(format!("dhaal-task-{}.xml", std::process::id()));
+    fs::write(&file, [0xfeff].into_iter().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect::<Vec<_>>())?;
+    let made = run(&["/Create", "/TN", &name, "/XML", &file.to_string_lossy(), "/F"]);
+    let _ = fs::remove_file(file);
+    if made? { Ok(()) } else { Err(anyhow::anyhow!("Windows did not take it")) }
+}
+
+/// With ordinary rights, on battery too, never ended by Windows, and at the usual pace: tasks run slower unless they say so.
+fn task_xml(user: &str, exe: &str) -> String {
+    let safe = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let (user, exe) = (safe(user), safe(exe));
+    format!(r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts Dhaal, the ad and tracker shield, right at the sign-in.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="me"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="me"><Exec><Command>{exe}</Command><Arguments>--hidden --sign-in</Arguments></Exec></Actions>
+</Task>
+"#)
+}
 
 /// Has Windows run this program with `flag` at the next sign-in, or takes that back.
 fn registry(key: PCWSTR, name: PCWSTR, flag: Option<&str>) -> Result<()> {
@@ -137,6 +196,28 @@ mod tests {
 
     #[test]
     fn reads_the_proxy_setting() { read_proxy().unwrap(); assert!(!is_on(1)); }
+
+    #[test]
+    fn a_folder_with_an_ampersand_does_not_break_the_task() {
+        let x = task_xml("PC\\Tom & Co", "D:\\R&D\\dhaal.exe");
+        assert!(x.contains("<Command>D:\\R&amp;D\\dhaal.exe</Command>") && x.matches("PC\\Tom &amp; Co</UserId>").count() == 2);
+    }
+
+    /// Makes the task for the next sign-in, looks at it and takes it back. An ordinary user must be allowed to do that:
+    /// `cargo test --lib the_task_can_be_made -- --ignored`. Not on a PC whose own Dhaal starts by such a task.
+    #[test]
+    #[ignore]
+    fn the_task_can_be_made() {
+        let there = || std::process::Command::new("schtasks.exe").args(["/Query", "/XML", "/TN", &format!("Dhaal ({})", std::env::var("USERNAME").unwrap())]).output().unwrap();
+        assert!(!there().status.success(), "this PC has one already");
+        sign_in_task(true).unwrap();
+        let t = there();
+        sign_in_task(false).unwrap();
+        let x = String::from_utf8_lossy(&t.stdout).into_owned();
+        assert!(t.status.success() && x.contains("--sign-in") && x.contains("LogonTrigger"), "{x}");
+        assert!(!there().status.success());
+        sign_in_task(false).unwrap();
+    }
 
     /// Switches the real Windows setting for a moment, so it only runs when asked for:
     /// `cargo test --lib proxy_comes_back -- --ignored`

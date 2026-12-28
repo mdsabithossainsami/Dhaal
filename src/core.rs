@@ -38,7 +38,12 @@ pub struct Core {
     updating: tokio::sync::Mutex<()>,
     /// Only names of servers are judged here, never pages: then the lists for pages are not needed.
     names_only: bool,
+    /// Until when traffic waits for the lists at the start. None: it does not wait (any more).
+    opening: tokio::sync::watch::Sender<Option<Instant>>,
 }
+
+/// Longer than reading the lists takes on a slow PC, and shorter than programs wait for an answer.
+const OPENING: Duration = Duration::from_secs(20);
 
 impl Core {
     pub fn new(dir: &Path) -> Result<Self> { Self::make(dir, false) }
@@ -66,6 +71,7 @@ impl Core {
             key: RandomState::new(),
             updating: Default::default(),
             names_only,
+            opening: tokio::sync::watch::channel(None).0,
             dir: dir.into(),
         };
         me.tell_stats(&me.settings.read());
@@ -200,6 +206,27 @@ impl Core {
     }
 
     /// Builds the shield from the lists on disk. Heavy; call it off the async threads.
+    /// Reads the lists on a thread of its own. Until they are there, requests wait in `opened`: at the start of the PC the
+    /// first programs would otherwise slip through a shield that is still empty.
+    pub fn open(self: &Arc<Self>) {
+        self.opening.send_replace(Some(Instant::now() + OPENING));
+        let me = self.clone();
+        std::thread::spawn(move || {
+            // Also when it fails: a shield without lists must not become a wall.
+            struct Done(Arc<Core>);
+            impl Drop for Done { fn drop(&mut self) { self.0.opening.send_replace(None); } }
+            let done = Done(me);
+            done.0.load_lists();
+        });
+    }
+
+    /// Returns as soon as the lists have been read, and at once at any other time.
+    pub async fn opened(&self) {
+        let mut r = self.opening.subscribe();
+        let until = *r.borrow();
+        if let Some(until) = until { let _ = tokio::time::timeout_at(until.into(), r.wait_for(|o| o.is_none())).await; }
+    }
+
     pub fn load_lists(&self) {
         let mut texts = vec![];
         let mut oldest = u64::MAX;
