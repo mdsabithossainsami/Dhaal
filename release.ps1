@@ -54,9 +54,9 @@ $files = @('installer\Dhaal-Setup.exe', 'installer\Dhaal-Setup.exe.sig')
 if ($Linux) {
   $run = & $Gh run list --repo mdsabithossainsami/Dhaal --workflow linux.yml --commit (git rev-parse HEAD) --status success --limit 1 --json databaseId | ConvertFrom-Json; Must 'Asking for the Linux packages'
   if (-not $run) { throw "There is no good run on GitHub for this commit. Push it and wait for the run." }
-  if (Test-Path dist) { Remove-Item dist -Recurse }
+  if (Test-Path dist) { Get-ChildItem dist -Directory -Filter 'packages-*' | Remove-Item -Recurse }
   & $Gh run download $run.databaseId --repo mdsabithossainsami/Dhaal --pattern 'packages-*' --dir dist; Must 'Fetching the Linux packages'
-  foreach ($p in Get-ChildItem dist -Recurse -File | Where-Object Extension -ne '.sig') { & target\release\sign.exe $Key $tag $p.FullName; Must "Signing $($p.Name)"; $files += $p.FullName, "$($p.FullName).sig" }
+  foreach ($p in Get-ChildItem dist\packages-* -Recurse -File | Where-Object Extension -ne '.sig') { & target\release\sign.exe $Key $tag $p.FullName; Must "Signing $($p.Name)"; $files += $p.FullName, "$($p.FullName).sig" }
 }
 $notes += "`n`n" + (Which-File $tag ($files | Split-Path -Leaf))
 "Ready: $($files.Count / 2) signed files, $version, tag $tag"

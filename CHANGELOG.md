@@ -1,5 +1,19 @@
 # What changed
 
+## 26.12.7
+
+- **More Microsoft trackers are stopped**: five servers of MSN, Skype and Windows that only count and advertise. If the picture on your lock screen no longer changes by itself, switch off *Dhaal: more Microsoft trackers* under Filters
+- **Quicker with a long history**: the numbers and the list of apps add up several times faster, and the window asks less often when there is much to add up
+- **Connections no longer wait for a dead address.** If one address of a server does not answer, Dhaal tries the next one right away
+
+**Fixed**
+
+- What you typed under *Your own rules* could disappear before it was saved
+- Searching under Apps and Websites sometimes showed its result late
+- An empty answer from some servers was shown as an error
+- Where the clock is half an hour off, as in India, the first minutes after midnight counted for the day before
+- If the history could not be cleared, Dhaal did not say so
+
 ## 26.12.6
 
 - **You choose how repeated tries are counted.** Some programs ask the same server dozens of times a second. Click an app in the Overview: count every try, count once in a while, count one in 10, 100 or 1000, or keep the app off the Overview. It stays blocked all the same
