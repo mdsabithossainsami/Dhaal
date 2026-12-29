@@ -54,6 +54,8 @@ fn shown(title: Option<&str>, number: &str) -> String { title.and_then(|t| t.tri
 
 /// What changed, out of the text of a release. Under the line on the release page stands which file is for whom, and who has Dhaal needs none of that.
 fn changes(body: &str) -> String {
+    // The table of files comes first, and then this heading. In 26.12.6 the table came last, after a line.
+    let body = body.split_once("## What is new").map_or(body, |b| b.1);
     let what: Vec<&str> = body.lines().take_while(|l| l.trim_end() != "---").collect();
     what.join("\n").trim().chars().take(4000).collect()
 }
@@ -220,6 +222,7 @@ mod tests {
     #[test]
     fn only_the_changes_are_shown() {
         assert_eq!(changes("- One\r\n- Two --- and more\r\n\r\n---\r\n\r\n## Which file is for me?\r\n| a | b |"), "- One\n- Two --- and more");
+        assert_eq!(changes("## Which file is for me?\n\n| a | b |\n\n## What is new\n\n- One\n\n**Fixed**\n\n- Two"), "- One\n\n**Fixed**\n\n- Two");
         assert_eq!((changes("- One\n- Two"), changes("")), ("- One\n- Two".into(), String::new()));
         assert_eq!(changes(&"ঢ".repeat(5000)).chars().count(), 4000);
     }

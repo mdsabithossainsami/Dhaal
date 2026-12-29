@@ -13,7 +13,7 @@
 param([Parameter(Mandatory)][string]$Key, [switch]$Publish, [switch]$Linux, [string]$Iscc = 'ISCC.exe', [string]$Gh = 'gh')
 $ErrorActionPreference = 'Stop'; Set-Location $PSScriptRoot
 function Must($what) { if ($LASTEXITCODE) { throw "$what failed" } }
-# What stands under the changes on the release page: which file is for which computer. Only files that are published get a row.
+# What stands on top of the release page: which file is for which computer. Only files that are published get a row.
 function Which-File([string]$Tag, [string[]]$Names) {
   $rows = @(
     @('Dhaal-Setup.exe', '**Windows 10 or 11**'),
@@ -24,13 +24,25 @@ function Which-File([string]$Tag, [string[]]$Names) {
   $new = $Names | Where-Object { $_ -notlike '*.sig' -and $_ -notin ($rows | ForEach-Object { $_[0] }) }
   if ($new) { throw "The table on the release page does not know $($new -join ', '). Add a row in release.ps1." }
   $repo = 'https://github.com/mdsabithossainsami/Dhaal'
-  $out = @('---', '', '## Which file is for me?', '', '| Your computer | File |', '|:--|:--|')
+  $out = @('## Which file is for me?', '', '| Your computer | File |', '|:--|:--|')
   foreach ($r in $rows) { if ($r[0] -in $Names) { $out += '| {0} | [`{1}`]({2}/releases/download/{3}/{1}) |' -f $r[1], $r[0], $repo, $Tag } }
   $how = if ($Names -like '*linux*') { " [How to install on Linux]($repo#-linux)" }
   $out += '', "All of them are for ordinary 64-bit PCs and laptops (Intel or AMD).$how", ''
   $out += '**Already have Dhaal on Windows?** It updates itself, or press *About > Check for updates*.'.Replace('>', [string][char]0x2192), ''
   $out += 'You do not need the `.sig` files. Dhaal uses them to check its own updates.'
   $out -join "`n"
+}
+# The words GitHub shows for a file in the list under a release. Its real name stays, because Dhaal looks for that.
+function Label([string]$Name) {
+  if ($Name -like '*.sig') { return "Not needed: for Dhaal's own update check ($Name)" }
+  switch ($Name) {
+    'Dhaal-Setup.exe' { 'Windows 10 / 11 (Dhaal-Setup.exe)' }
+    'Dhaal-linux-x86_64.deb' { 'Linux: Ubuntu, Kali, Debian, Mint (.deb)' }
+    'Dhaal-linux-x86_64.rpm' { 'Linux: Fedora, openSUSE (.rpm)' }
+    'Dhaal-linux-x86_64.pkg.tar.zst' { 'Linux: Arch, Manjaro (.pkg.tar.zst)' }
+    'Dhaal-linux-x86_64.AppImage' { 'Linux: any other, or without installing (.AppImage)' }
+    default { throw "No label for $Name. Add one in release.ps1." }
+  }
 }
 
 
@@ -61,7 +73,9 @@ if ($Linux) {
   if (-not $packages) { throw 'The run on GitHub had no Linux packages.' }
   foreach ($p in $packages) { & target\release\sign.exe $Key $tag $p.FullName; Must "Signing $($p.Name)"; $files += $p.FullName, "$($p.FullName).sig" }
 }
-$notes += "`n`n" + (Which-File $tag ($files | Split-Path -Leaf))
+# Dhaal's own window shows only what follows this heading (`changes` in src/updater.rs).
+$notes = (Which-File $tag ($files | Split-Path -Leaf)) + "`n`n## What is new`n`n" + $notes
+$files = $files | ForEach-Object { "$_#$(Label (Split-Path $_ -Leaf))" }
 "Ready: $($files.Count / 2) signed files, $version, tag $tag"
 
 if ($Publish) {
