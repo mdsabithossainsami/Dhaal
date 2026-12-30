@@ -24,6 +24,8 @@ pub struct Event {
     pub site: String,
     /// From a hidden site: then no name is given.
     pub hidden: bool,
+    /// One more try of a program that keeps asking the same server (see `keeps_trying`).
+    pub again: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -62,6 +64,10 @@ pub struct Stats {
     counting: RwLock<BTreeMap<String, Counting>>,
     /// Program, server and kind: when it was last counted, and how many tries there have been.
     repeats: Mutex<HashMap<(String, String, &'static str), (u64, u64)>>,
+    /// Program and server: the second of the last blocked try, and the 64 seconds up to it, one bit for each with a try in it.
+    tries: Mutex<HashMap<(String, String), (u64, u64)>>,
+    /// Something was caught that is no such repeated try, since the window was last told.
+    pub fresh: AtomicBool,
     /// The sums of everything on disk, so that they are not added up anew after every catch. Used only while `db` is
     /// held, and emptied by whatever changes the table.
     ever: Mutex<Option<Totals>>,
@@ -166,6 +172,15 @@ fn counts(how: Counting, seen: &mut (u64, u64), t: u64) -> bool {
     yes
 }
 
+/// Whether a try is one of a long row: tries at the same server in ten or more of the last 64 seconds. A page that loads asks a
+/// server many times too, but within a few seconds, so that is none.
+fn keeps_trying(seen: &mut (u64, u64), t: u64) -> bool {
+    // A long silence, or a clock that was set back, starts the row anew.
+    let before = t.checked_sub(seen.0).and_then(|gone| seen.1.checked_shl(gone.try_into().unwrap_or(u32::MAX))).unwrap_or(0);
+    *seen = (t, before | 1);
+    seen.1.count_ones() >= 10
+}
+
 fn totals(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Totals> {
     let g = |i: usize| r.get::<_, i64>(at + i).map(|v| v as u64);
     Ok(Totals { requests: g(0)?, ads: g(1)?, trackers: g(2)?, malware: g(3)?, annoyances: g(4)?, blocked: g(5)? })
@@ -198,7 +213,7 @@ impl Stats {
         Self::drop_old(&db, now())?;
         // As it was left. If the settings have been lost since, `count_like` sees the difference.
         let counting = db.prepare("SELECT id FROM quiet")?.query_map([], |r| Ok((r.get(0)?, Counting::Quiet)))?.collect::<Result<BTreeMap<_, _>, _>>()?;
-        Ok(Self { db: Mutex::new(db), pending: Default::default(), live: Default::default(), seq: AtomicU64::new(1), keep_sites: AtomicBool::new(false), hidden: Default::default(), counting: RwLock::new(counting), repeats: Default::default(), ever: Default::default(), news: Default::default() })
+        Ok(Self { db: Mutex::new(db), pending: Default::default(), live: Default::default(), seq: AtomicU64::new(1), keep_sites: AtomicBool::new(false), hidden: Default::default(), counting: RwLock::new(counting), repeats: Default::default(), tries: Default::default(), fresh: AtomicBool::new(false), ever: Default::default(), news: Default::default() })
     }
 
     /// Takes over how repeated tries are counted. Programs that are not to be shown leave the totals at once, with all
@@ -275,6 +290,12 @@ impl Stats {
     #[allow(clippy::too_many_arguments)]
     fn note(&self, app: &App, host: &str, category: Category, blocked: bool, rule: &str, list: &str, site: &str, requests: u64, saved: Saved) {
         let t = now();
+        let again = blocked && {
+            let mut r = self.tries.lock();
+            if r.len() > 5000 { r.retain(|_, s| t.abs_diff(s.0) < 64); }
+            if r.len() > 20_000 { r.clear(); }
+            keeps_trying(r.entry((app.id.clone(), host.into())).or_default(), t)
+        };
         let how = self.counting.read().get(&app.id).copied();
         let quiet = how == Some(Counting::Quiet);
         if let Some(how) = how.filter(|_| !quiet) {
@@ -310,9 +331,10 @@ impl Stats {
         live.push_back(Event {
             seq: self.seq.fetch_add(1, Ordering::Relaxed), time: t, app: app.id.clone(), app_name: app.name.clone(), path: app.path.clone(),
             host: host.into(), company: companies::owner(host), category: category.as_str(), blocked,
-            rule: rule.chars().take(300).collect(), list: list.into(), site: site.into(), hidden,
+            rule: rule.chars().take(300).collect(), list: list.into(), site: site.into(), hidden, again,
         });
         drop(live);
+        if !again { self.fresh.store(true, Ordering::Relaxed); }
         self.news.notify_one();
     }
 
@@ -641,6 +663,35 @@ mod tests {
         assert_eq!((w[0].site.as_str(), w[0].t.clone()), ("news.com.bd", Totals { requests: 2, ads: 1, trackers: 1, blocked: 1, ..Default::default() }));
         s.forget_sites().unwrap();
         assert!(s.sites(0, u64::MAX).unwrap().is_empty());
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_that_is_tried_without_end_is_told_from_a_page_that_loads() {
+        let last = |at: &mut dyn Iterator<Item = u64>| { let mut seen = (0, 0); at.map(|t| keeps_trying(&mut seen, t)).last().unwrap() };
+        // Seventy a second: known after ten seconds, and from then on.
+        assert!(!last(&mut (0..9).flat_map(|s| [1000 + s; 70])) && last(&mut (0..10).flat_map(|s| [1000 + s; 70])) && last(&mut (0..500).flat_map(|s| [1000 + s; 70])));
+        // Once in five seconds is a row as well; once in ten is not.
+        assert!(last(&mut (0..20).map(|i| 1000 + i * 5)) && !last(&mut (0..200).map(|i| 1000 + i * 10)));
+        // Two hundred at once from one page, and a new page every minute.
+        assert!(!last(&mut (0..50).flat_map(|p| (0..200).map(move |i| 1000 + p * 60 + i / 100))));
+        // After a silence, and after the clock was set back, it starts anew.
+        assert!(!last(&mut (0..60).map(|s| 1000 + s).chain([1123])) && !last(&mut (0..60).map(|s| 5000 + s).chain([1000])));
+        assert!(!last(&mut (0..60).map(|s| 1000 + s).chain([u64::MAX])));
+
+        let dir = std::env::temp_dir().join(format!("dhaal-tries-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Stats::open(&dir).unwrap();
+        let a = App { id: "a".into(), name: "A".into(), path: "a".into(), browser: false };
+        s.tries.lock().insert(("a".into(), "x.com".into()), (now(), u64::MAX));
+        // A repeated try counts like any other and is only marked; another server of the same program is not.
+        s.hit(&a, "x.com", "sealed", Category::Tracker, true, "r", "l", "");
+        assert!(!s.fresh.load(Ordering::Relaxed));
+        s.hit(&a, "y.com", "sealed", Category::Tracker, true, "r", "l", "");
+        assert!(s.fresh.load(Ordering::Relaxed));
+        assert_eq!(s.live(0).iter().map(|e| e.again).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(s.pulse(0, 0).unwrap().totals.blocked, 2);
         drop(s);
         std::fs::remove_dir_all(dir).unwrap();
     }

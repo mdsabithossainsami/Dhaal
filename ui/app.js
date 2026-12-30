@@ -80,12 +80,25 @@ function take(events) {
 }
 const pull = async () => take(await call('live', { after: lastSeq }));
 
+/// Catches for the wheel. Tries that repeat without end turn it only if the user likes.
+let again = 0;
+function fly(events) {
+  const last = events.findLast(e => e.again);
+  if (last) again = last.time;
+  theStage?.caught(S.wheel_repeats ? events : events.filter(e => !e.again));
+}
+/// The switch for that also stands beside the wheel, as long as it makes a difference.
+function showAgain() {
+  const box = $('again');
+  if (box) keep(box, JSON.stringify([!S.wheel_repeats || S.now - again < 120, S.wheel_repeats, S.lang]), () => !S.wheel_repeats || S.now - again < 120 ? [sw(S.wheel_repeats, t('wheel_rep'), v => set('wheel_repeats', v)), h('span.small.dim', { title: t('wheel_rep_sub') }, t('wheel_rep'))] : []);
+}
+
 /// The three numbers on top. An older answer that arrives late never puts them back.
 let newest = -1, newestOf = '';
-function showTotal(o, of) {
+function showTotal(o, of, quiet) {
   const box = $('total');
   if (!box || of !== range || newestOf === of && o.seq < newest) return;
-  roll(box, o.totals.blocked, newestOf === of);
+  roll(box, o.totals.blocked, newestOf === of && !quiet);
   newest = o.seq; newestOf = of;
   const life = t('life', n(o.life.blocked), dateOf(o.life.since));
   box.parentElement.title = (o.totals.requests ? t('blocked_of', n(o.totals.requests), n(Math.round(o.totals.blocked / o.totals.requests * 100))) + ' · ' : '') + life;
@@ -144,9 +157,11 @@ async function overview(of) { const t0 = performance.now(); try { return await c
 
 /// Something was blocked this moment: the number follows at once, lists and charts within a second.
 let asking = false, askAgain = false, drawSoon = 0;
-async function news() {
+async function news(e) {
   if (!S || document.hidden) return;
-  if (!drawSoon) drawSoon = setTimeout(() => { drawSoon = 0; draw().catch(console.error); }, page === 'live' ? 0 : Math.max(1000, cost * 6));
+  // Only tries that repeat without end, and the user wants them counted and no more: the regular look at the lists will do.
+  const quiet = e.detail === true;
+  if (!drawSoon && !quiet) drawSoon = setTimeout(() => { drawSoon = 0; draw().catch(console.error); }, page === 'live' ? 0 : Math.max(1000, cost * 6));
   if (page !== 'home') return;
   if (asking) { askAgain = true; return; }
   asking = true;
@@ -155,8 +170,8 @@ async function news() {
       askAgain = false;
       const of = range, first = !lastSeq, p = await call('pulse', { since: span().since, after: lastSeq }), more = take(p.events);
       if (page !== 'home') break;
-      if (theStage && !first) theStage.caught(more);
-      showTotal(p, of);
+      if (!first) fly(more);
+      showTotal(p, of, quiet);
     } while (askAgain);
   } catch (e) { console.error(e); } finally { asking = false; }
 }
@@ -238,9 +253,9 @@ function hero() {
   const [key, sub, acts] = standing();
   const on = S.enabled && !paused(), good = key === 'on';
   const box = h('button.stage', { role: 'switch', 'aria-checked': String(on), 'aria-label': t('brand'), title: t(on ? 'turn_off' : 'turn_on'), onclick: () => paused() ? set('pause', 0) : set('enabled', !S.enabled) });
-  theStage = stage(box, up());
+  theStage = stage(box, up(), () => !S.wheel_repeats);
   return h('section.card.hero', {}, box,
-    h('div', {}, h('div.state' + (good ? '.good' : '.warn'), {}, h('i'), t(good ? 's_on' : on ? 's_part' : 's_off')), h('h1', {}, t(key)), h('p', {}, sub), h('div.row', {}, acts.map(([c, k, f]) => h('button.btn' + (c && '.' + c), { onclick: f }, t(k))))));
+    h('div', {}, h('div.state' + (good ? '.good' : '.warn'), {}, h('i'), t(good ? 's_on' : on ? 's_part' : 's_off')), h('h1', {}, t(key)), h('p', {}, sub), h('div.row', {}, acts.map(([c, k, f]) => h('button.btn' + (c && '.' + c), { onclick: f }, t(k)))), h('div.row.again', { id: 'again' })));
 }
 
 const seg = (items, now, pick) => h('div.seg', { role: 'group' }, items.map(([k, label]) => h('button', { 'aria-pressed': String(k === now), onclick: () => pick(k) }, label)));
@@ -354,10 +369,11 @@ async function home(fresh) {
         h('section.card', {}, h('div.head', {}, h('h2', {}, t('top_sites')), h('button.link', { onclick: () => go('websites') }, t('all_sites'))), h('div.items', { id: 'webs' }))),
       summaryCard()));
   }
-  keep($('hero'), JSON.stringify([standing().slice(0, 2), S.lang, up(), S.theme]), () => [hero()]);
+  keep($('hero'), JSON.stringify([standing().slice(0, 2), S.lang, up(), themeOf(S.theme)]), () => [hero()]);
   notes();
   const first = !lastSeq, more = await pull();
-  if (theStage && !first) theStage.caught(more);
+  if (!first) fly(more);
+  showAgain();
   const of = range, o = shown(await overview(span()));
   if (page !== 'home' || of !== range || !$('total')) return;
   showTotal(o, of);
@@ -559,6 +575,7 @@ function settings(fresh) {
       opt(t('deep_all'), t('deep_all_sub'), sw(S.deep_all, t('deep_all'), v => set('deep_all', v), !full)),
       opt(t('gpc'), t('gpc_sub'), sw(S.gpc, t('gpc'), v => set('gpc', v))),
       opt(t('autostart'), t('autostart_sub'), sw(S.autostart, t('autostart'), v => set('autostart', v))),
+      opt(t('wheel_rep'), t('wheel_rep_sub'), sw(S.wheel_repeats, t('wheel_rep'), v => set('wheel_repeats', v))),
       opt(t('auto_up'), t(S.silent ? 'auto_up_sub' : 'auto_up_ask'), sw(S.auto_update, t('auto_up'), v => set('auto_update', v)))),
     S.linux ? h('section.card', {}, h('h2', {}, t('lx')), h('p.dim', {}, t('lx_sub')),
       opt(t('lx_dns'), t(S.linux.can ? 'lx_dns_sub' : 'lx_no'), sw(S.linux.dns, t('lx_dns'), v => cover('dns', v), !S.linux.can)),

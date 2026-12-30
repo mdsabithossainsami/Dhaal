@@ -1,5 +1,16 @@
 # What changed
 
+## Not published yet
+
+- **You choose whether repeated tries turn the wheel.** Some programs, Windows itself among them, ask the same blocked server many times a second without end. Switch off *Repeated tries turn the wheel*, beside the wheel or under Settings, and they are still blocked and counted, but the wheel rests until something new is caught and the window needs less of the processor
+- **The balls around the wheel are a little larger and look like real ones**, with light and shade, and they give way when they strike
+- The window draws less when nothing is happening
+- **A program that asks for the same server many times a second costs far less of the processor.** Dhaal went through all filters for every try; now it remembers the answer
+
+**Fixed**
+
+- After the window had been out of sight, old catches could come flying all at once
+
 ## 26.12.7
 
 - **The shield is up right after you sign in.** Windows holds start-up programs back for up to a minute, and trackers used that time. With *Start with Windows* on, Dhaal now starts at once, and what programs ask for waits the few seconds until the filters are read

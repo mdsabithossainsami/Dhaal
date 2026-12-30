@@ -83,7 +83,7 @@ fn state(s: State<Shell>) -> Value {
         "connected": s.sandbox || system::is_on(c.port.load(Relaxed)),
         "sources": LISTS.iter().map(|l| json!({ "id": l.id, "name": l.name, "category": l.category, "on": set.list_on(l), "core": l.core })).collect::<Vec<_>>(),
         "linux": linux(c), "silent": updater::silent(),
-        "version": VERSION, "theme": set.theme, "auto_update": set.auto_update, "sites_history": set.sites_history, "hidden": set.hidden, "hide_adult": set.hide_adult, "renew": trusted && set.https && !s.core.ca().limited, "update": *c.updater.state.lock(), "page": updater::PAGE,
+        "version": VERSION, "theme": set.theme, "auto_update": set.auto_update, "sites_history": set.sites_history, "hidden": set.hidden, "hide_adult": set.hide_adult, "wheel_repeats": set.wheel_repeats, "renew": trusted && set.https && !s.core.ca().limited, "update": *c.updater.state.lock(), "page": updater::PAGE,
     })
 }
 
@@ -136,6 +136,8 @@ enum Change {
     /// Never name this site, in the lists or on disk.
     Hide(String, bool),
     HideAdult(bool),
+    /// The wheel also turns for tries that repeat without end.
+    WheelRepeats(bool),
     /// Minutes; 0 ends the pause.
     Pause(u64),
     App(String, Option<AppMode>),
@@ -178,6 +180,7 @@ fn change(app: AppHandle, s: State<Shell>, change: Change) -> Out {
         // The lists name websites by their short name, so that is what gets hidden.
         Change::Hide(h, on) => { let h = site_name(&h)?; let h = if on { stats::website(&h).to_string() } else { h }; save(&mut |x| put(&mut x.hidden, h.clone(), on))? }
         Change::HideAdult(v) => save(&mut |x| x.hide_adult = v)?,
+        Change::WheelRepeats(v) => save(&mut |x| x.wheel_repeats = v)?,
         Change::Pause(min) => c.paused_until.store(if min == 0 { 0 } else { stats::now() + min.min(24 * 60) * 60 }, Relaxed),
         Change::App(id, mode) => save(&mut |x| match mode { Some(m) => { x.apps.insert(id.clone(), m); } None => { x.apps.remove(&id); } })?,
         Change::Count(id, how) => save(&mut |x| match how { Some(h) => { x.counting.insert(id.clone(), h.sane()); } None => { x.counting.remove(&id); } })?,
@@ -395,7 +398,12 @@ fn background(app: AppHandle, core: Arc<Core>) {
         loop {
             c.stats.news.notified().await;
             // The window asks for the numbers itself; a page full of ads rings once, not a hundred times.
-            if let Some(w) = h.get_webview_window("main") { let _ = w.eval("dispatchEvent(new Event('caught'))"); }
+            let Some(w) = h.get_webview_window("main") else { tokio::time::sleep(Duration::from_millis(100)).await; continue };
+            // With nothing but repeated tries that are not to turn the wheel, once a second will do. Anything else ends the wait.
+            let calm = !c.settings.read().wheel_repeats;
+            for _ in 0..10 { if !calm || c.stats.fresh.load(Relaxed) { break; } tokio::time::sleep(Duration::from_millis(100)).await; }
+            let quiet = !c.stats.fresh.swap(false, Relaxed) && calm;
+            let _ = w.eval(format!("dispatchEvent(new CustomEvent('caught', {{ detail: {quiet} }}))"));
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });

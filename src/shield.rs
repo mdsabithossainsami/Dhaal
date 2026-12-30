@@ -4,7 +4,7 @@ use crate::{lists::{self, Category, Kind, ListDef}, rewrite::Rewriter};
 use adblock::{cosmetic_filter_cache::UrlSpecificResources, lists::{FilterSet, ParseOptions}, request::{Request, RequestType}, resources::{PermissionMask, Resource}, Engine};
 use std::{collections::{HashMap, HashSet}, hash::{BuildHasher, BuildHasherDefault, DefaultHasher}, net::{IpAddr, Ipv4Addr}};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Verdict {
     pub category: Category,
     pub rule: String,
@@ -32,6 +32,9 @@ pub struct Shield {
     networks: Vec<(u32, u32, u8)>,
     pub rewriter: Rewriter,
     pub rules: usize,
+    /// What `check_host` found out. Going through all filters takes over a millisecond, and some programs ask for the same
+    /// server many times a second. New filters come with a new shield, so nothing in here grows old.
+    known: parking_lot::Mutex<HashMap<String, Option<Verdict>>>,
 }
 
 type Domains = HashMap<u64, u8, BuildHasherDefault<DefaultHasher>>;
@@ -60,7 +63,7 @@ impl Shield {
             (rules.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), names)
         });
         let rules = page_rules + names;
-        Self { engine, sources, domains, domain_lists, addresses: joined(addresses), networks: joined(networks), rewriter, rules }
+        Self { engine, sources, domains, domain_lists, addresses: joined(addresses), networks: joined(networks), rewriter, rules, known: Default::default() }
     }
 
     /// The lists of servers.
@@ -144,12 +147,21 @@ impl Shield {
     /// For traffic Dhaal does not open: only the server's name is known.
     pub fn check_host(&self, host: &str) -> Option<Verdict> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
-        if let Some(v) = self.dangerous(&host) { return Some(v); }
+        if let Some(v) = self.known.lock().get(&host) { return v.clone(); }
+        let found = self.look_up(&host);
+        let mut known = self.known.lock();
+        if known.len() >= 4000 { known.clear(); }
+        known.insert(host, found.clone());
+        found
+    }
+
+    fn look_up(&self, host: &str) -> Option<Verdict> {
+        if let Some(v) = self.dangerous(host) { return Some(v); }
         let url = format!("https://{host}/");
         let by_rule = ["script", "xmlhttprequest", "image"].iter().find_map(|t| {
             match self.check(&Self::request(&url, APP_SOURCE, t, "GET")?) { Decision::Block(v) => Some(v), _ => None }
         });
-        by_rule.or_else(|| self.listed_domain(&host))
+        by_rule.or_else(|| self.listed_domain(host))
     }
 
     /// Is this server known for malware, phishing or fraud?
@@ -258,6 +270,10 @@ pub mod tests {
         assert_eq!((v.category, v.list), (Category::Malware, "HaGeZi Threat Intelligence"));
         assert!(matches!(check(&s, "https://telemetry.vendor.example/", "https://telemetry.vendor.example/", "document"), Decision::Allow { .. }));
         assert!(s.check_host("news.example").is_none());
+        // The second answer comes from memory and is the same; so is the one for another way to write the name.
+        for h in ["track.example", "TRACK.example.", "news.example"] { assert_eq!(s.check_host(h), s.look_up(&h.trim_end_matches('.').to_ascii_lowercase()), "{h}"); }
+        for i in 0..5000 { s.check_host(&format!("n{i}.example")); }
+        assert!(s.known.lock().len() <= 4000 && s.check_host("track.example").is_some());
     }
 
     /// With the real lists, from the folder in `DHAAL_LISTS`: what a computer needs every day must stay reachable.

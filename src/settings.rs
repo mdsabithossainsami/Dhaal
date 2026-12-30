@@ -52,6 +52,8 @@ pub struct Settings {
     pub sealed: BTreeSet<String>,
     pub apps: BTreeMap<String, AppMode>,
     pub counting: BTreeMap<String, Counting>,
+    /// The wheel in the window also turns for programs that keep asking the same server. Off, those are only counted.
+    pub wheel_repeats: bool,
     /// `app|host` pairs that refused the local certificate, so they stay sealed.
     pub refused: BTreeSet<String>,
     pub custom_rules: String,
@@ -89,7 +91,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: true, https: false, deep_all: false, gpc: true, autostart: false, lang: "en".into(), onboarded: false,
-            lists: Default::default(), sites_off: Default::default(), sealed: Default::default(), apps: Default::default(), counting: Default::default(),
+            lists: Default::default(), sites_off: Default::default(), sealed: Default::default(), apps: Default::default(), counting: Default::default(), wheel_repeats: true,
             refused: Default::default(), custom_rules: String::new(), port: 47_821, theme: "aurora".into(), auto_update: true, sites_history: true,
             hidden: Default::default(), hide_adult: true, banks: Default::default(),
         }
