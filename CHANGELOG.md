@@ -2,7 +2,7 @@
 
 ## Not published yet
 
-- **You choose whether repeated tries turn the wheel.** Some programs, Windows itself among them, ask the same blocked server many times a second without end. Switch off *Repeated tries turn the wheel*, beside the wheel or under Settings, and they are still blocked and counted, but the wheel rests until something new is caught and the window needs less of the processor
+- **You choose whether repeated tries turn the wheel.** Some programs, Windows itself among them, ask the same blocked server many times a second without end. Switch off *Repeated tries turn the wheel* under Settings, and they are still blocked and counted, but the wheel rests until something new is caught and the window needs less of the processor
 - **The balls around the wheel are a little larger and look like real ones**, with light and shade, and they give way when they strike
 - The window draws less when nothing is happening
 - **A program that asks for the same server many times a second costs far less of the processor.** Dhaal went through all filters for every try; now it remembers the answer

@@ -81,17 +81,7 @@ function take(events) {
 const pull = async () => take(await call('live', { after: lastSeq }));
 
 /// Catches for the wheel. Tries that repeat without end turn it only if the user likes.
-let again = 0;
-function fly(events) {
-  const last = events.findLast(e => e.again);
-  if (last) again = last.time;
-  theStage?.caught(S.wheel_repeats ? events : events.filter(e => !e.again));
-}
-/// The switch for that also stands beside the wheel, as long as it makes a difference.
-function showAgain() {
-  const box = $('again');
-  if (box) keep(box, JSON.stringify([!S.wheel_repeats || S.now - again < 120, S.wheel_repeats, S.lang]), () => !S.wheel_repeats || S.now - again < 120 ? [sw(S.wheel_repeats, t('wheel_rep'), v => set('wheel_repeats', v)), h('span.small.dim', { title: t('wheel_rep_sub') }, t('wheel_rep'))] : []);
-}
+const fly = events => theStage?.caught(S.wheel_repeats ? events : events.filter(e => !e.again));
 
 /// The three numbers on top. An older answer that arrives late never puts them back.
 let newest = -1, newestOf = '';
@@ -255,7 +245,7 @@ function hero() {
   const box = h('button.stage', { role: 'switch', 'aria-checked': String(on), 'aria-label': t('brand'), title: t(on ? 'turn_off' : 'turn_on'), onclick: () => paused() ? set('pause', 0) : set('enabled', !S.enabled) });
   theStage = stage(box, up(), () => !S.wheel_repeats);
   return h('section.card.hero', {}, box,
-    h('div', {}, h('div.state' + (good ? '.good' : '.warn'), {}, h('i'), t(good ? 's_on' : on ? 's_part' : 's_off')), h('h1', {}, t(key)), h('p', {}, sub), h('div.row', {}, acts.map(([c, k, f]) => h('button.btn' + (c && '.' + c), { onclick: f }, t(k)))), h('div.row.again', { id: 'again' })));
+    h('div', {}, h('div.state' + (good ? '.good' : '.warn'), {}, h('i'), t(good ? 's_on' : on ? 's_part' : 's_off')), h('h1', {}, t(key)), h('p', {}, sub), h('div.row', {}, acts.map(([c, k, f]) => h('button.btn' + (c && '.' + c), { onclick: f }, t(k))))));
 }
 
 const seg = (items, now, pick) => h('div.seg', { role: 'group' }, items.map(([k, label]) => h('button', { 'aria-pressed': String(k === now), onclick: () => pick(k) }, label)));
@@ -373,7 +363,6 @@ async function home(fresh) {
   notes();
   const first = !lastSeq, more = await pull();
   if (!first) fly(more);
-  showAgain();
   const of = range, o = shown(await overview(span()));
   if (page !== 'home' || of !== range || !$('total')) return;
   showTotal(o, of);
