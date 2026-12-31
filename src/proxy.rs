@@ -44,11 +44,12 @@ pub async fn serve(core: Arc<Core>, listener: TcpListener) {
     core.ca().port.store(port, std::sync::atomic::Ordering::Relaxed);
     loop {
         let Ok((tcp, peer)) = listener.accept().await else { tokio::time::sleep(Duration::from_millis(50)).await; continue };
-        let core = core.clone();
+        // Before anything that may wait: a connection that was open when another one failed is no second try (see `handle`).
+        let (core, opened) = (core.clone(), Instant::now());
         tokio::spawn(async move {
             let _ = tcp.set_nodelay(true);
             let app = core.procs.of_connection(peer.port(), port).await;
-            let conn = Conn { core, app, scheme: "http", authority: String::new(), close: Default::default(), opened: Instant::now(), served: Default::default(), names: None, stop: None };
+            let conn = Conn { core, app, scheme: "http", authority: String::new(), close: Default::default(), opened, served: Default::default(), names: None, stop: None };
             let svc = service_fn(move |req| { let c = conn.clone(); async move { first_hop(c, req).await } });
             let _ = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).max_buf_size(1024 * 1024).preserve_header_case(true)
                 .serve_connection(TokioIo::new(tcp), svc).with_upgrades().await;
