@@ -1,7 +1,7 @@
 //! Asking Windows which program is behind a connection.
 
 use super::{file_name, App};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::{collections::HashMap, sync::atomic::{AtomicU32, Ordering::Relaxed}};
 use windows::{core::{HSTRING, PCWSTR, PWSTR}, Win32::{
     Foundation::*, Graphics::Gdi::*, NetworkManagement::IpHelper::*, Storage::FileSystem::*,
     System::{Diagnostics::ToolHelp::*, Threading::*}, UI::{Shell::*, WindowsAndMessaging::*},
@@ -12,8 +12,8 @@ pub const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe", "firefo
 /// Windows' own tools for running scripts. At home they never need the internet, but malware loads its next part with them.
 pub const SCRIPT_TOOLS: &[&str] = &["mshta.exe", "wscript.exe", "cscript.exe", "regsvr32.exe", "certutil.exe", "cmstp.exe", "installutil.exe", "regasm.exe", "regsvcs.exe", "msxsl.exe"];
 
-/// Process that owns the local end `127.0.0.1:port` of a connection to us.
-pub fn pid_of_port(port: u16) -> Option<u32> {
+/// Which process is behind each connection to our port `to`: its own port -> process.
+pub fn owners(to: u16) -> HashMap<u16, u32> {
     unsafe {
         // The size that was enough last time: asking for it anew would make Windows collect everything twice.
         static ENOUGH: AtomicU32 = AtomicU32::new(0);
@@ -25,12 +25,13 @@ pub fn pid_of_port(port: u16) -> Option<u32> {
                 ENOUGH.store(size, Relaxed);
                 let t = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
                 let rows = std::slice::from_raw_parts(t.table.as_ptr(), t.dwNumEntries as usize);
+                // Connections that are over stay in the table for a while, without an owner.
                 return rows.iter()
-                    .find(|r| u16::from_be(r.dwLocalPort as u16) == port && r.dwLocalAddr == u32::from_ne_bytes([127, 0, 0, 1]))
-                    .map(|r| r.dwOwningPid);
+                    .filter(|r| u16::from_be(r.dwRemotePort as u16) == to && r.dwRemoteAddr == u32::from_ne_bytes([127, 0, 0, 1]) && r.dwOwningPid != 0)
+                    .map(|r| (u16::from_be(r.dwLocalPort as u16), r.dwOwningPid)).collect();
             }
         }
-        None
+        HashMap::new()
     }
 }
 

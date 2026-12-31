@@ -127,9 +127,9 @@ pub fn website(host: &str) -> &str {
     addr::parse_domain_name(host).ok().and_then(|d| d.root()).unwrap_or(host)
 }
 
-/// How far this PC's clock is ahead of UTC, in seconds.
+/// How far this PC's clock was, or is, ahead of UTC at the moment `t`, in seconds.
 #[cfg(windows)]
-fn offset(_: u64) -> i64 { time::UtcOffset::current_local_offset().map_or(0, |o| o.whole_seconds() as i64) }
+fn offset(t: u64) -> i64 { time::OffsetDateTime::from_unix_timestamp(sql(t)).ok().and_then(|t| time::UtcOffset::local_offset_at(t).ok()).map_or(0, |o| o.whole_seconds() as i64) }
 /// The `time` crate does not answer this on Linux in a program with several threads: another one could be changing the
 /// environment meanwhile. This one never does.
 #[cfg(target_os = "linux")]
@@ -150,6 +150,13 @@ pub fn local_day(t: u64) -> u64 {
 /// The start of the hour, by this PC's clock. Where that is half an hour off (India, Iran), a day does not begin with one of UTC's.
 fn local_hour(t: u64) -> u64 { hour_at(t, offset(t)) }
 fn hour_at(t: u64, off: i64) -> u64 { ((t as i64 + off).div_euclid(3600) * 3600 - off).max(0) as u64 }
+
+/// In which column of a chart an hour belongs. Where the clock is changed twice a year, one day has 23 hours and one has 25, so
+/// days are counted from midnight to midnight and not by their seconds.
+fn bucket(at: u64, since: u64, step: u64, midnight: impl Fn(u64) -> u64) -> u64 {
+    if step < 86_400 { return (at - since) / step; }
+    (midnight(at).saturating_sub(since) + step / 2) / step
+}
 
 pub const KEEP_DAYS: u64 = 90;
 fn sql(t: u64) -> i64 { t.min(i64::MAX as u64) as i64 }
@@ -352,7 +359,8 @@ impl Stats {
 
     fn write(db: &mut Connection, p: &Pending) -> anyhow::Result<()> {
         let t = now();
-        let day = local_day(t);
+        // The day the catches belong to, which just after midnight, or after a disk that was busy, is not the day they are written.
+        let day = local_day(p.hours.keys().map(|k| k.0).max().unwrap_or(t));
         let tx = db.transaction()?;
         for (id, (name, path)) in &p.apps {
             tx.prepare_cached("INSERT INTO app VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET name=?2, path=?3, last=?4")?.execute(params![id, name, path, t as i64])?;
@@ -511,9 +519,17 @@ impl Stats {
     pub fn series(&self, since: u64, until: u64, step: u64) -> anyhow::Result<Vec<Bucket>> {
         self.flush()?;
         let db = self.db.lock();
-        let mut q = db.prepare_cached(&format!("SELECT (at-?1)/?2, {SUMS} FROM hour WHERE at >= ?1 AND at < ?3 AND {SHOWN} GROUP BY 1 ORDER BY 1"))?;
-        let rows = q.query_map(params![since as i64, step as i64, sql(until)], |r| Ok(Bucket { at: since + r.get::<_, i64>(0)? as u64 * step, t: totals(r, 1)? }))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut q = db.prepare_cached(&format!("SELECT at, {SUMS} FROM hour WHERE at >= ?1 AND at < ?2 AND {SHOWN} GROUP BY at ORDER BY at"))?;
+        let mut out: Vec<Bucket> = vec![];
+        for r in q.query_map([sql(since), sql(until)], |r| Ok((r.get::<_, i64>(0)? as u64, totals(r, 1)?)))? {
+            let (at, t) = r?;
+            let at = since + bucket(at, since, step, local_day) * step;
+            match out.last_mut() {
+                Some(b) if b.at == at => { let s = &mut b.t; s.requests += t.requests; s.ads += t.ads; s.trackers += t.trackers; s.malware += t.malware; s.annoyances += t.annoyances; s.blocked += t.blocked; }
+                _ => out.push(Bucket { at, t }),
+            }
+        }
+        Ok(out)
     }
 
     pub fn live(&self, after: u64) -> Vec<Event> {
@@ -665,6 +681,23 @@ mod tests {
         assert!(s.sites(0, u64::MAX).unwrap().is_empty());
         drop(s);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_day_stays_one_day_when_the_clock_is_changed() {
+        const H: u64 = 3600;
+        let since = 1_800_000_000 / 86_400 * 86_400;
+        // Set back on the third day, which then has 25 hours, or forward: then it has 23.
+        for long in [25, 23] {
+            let starts = [0, 24, 48, 48 + long, 72 + long].map(|h| since + h * H);
+            let midnight = |t: u64| *starts.iter().rev().find(|s| **s <= t).unwrap();
+            for (day, w) in starts.windows(2).enumerate() { for at in (w[0]..w[1]).step_by(H as usize) { assert_eq!(bucket(at, since, 86_400, midnight), day as u64, "{long} {day}"); } }
+        }
+        assert_eq!(bucket(since + 5 * H, since, H, |_| unreachable!()), 5);
+        // What this PC says about now, and that a day begins at its own beginning, at any time of the year.
+        #[cfg(windows)]
+        assert_eq!(offset(now()), time::UtcOffset::current_local_offset().unwrap().whole_seconds() as i64);
+        for i in 0..366 { let d = local_day(now() - i * 86_400); assert_eq!(local_day(d), d); }
     }
 
     #[test]

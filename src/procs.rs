@@ -30,7 +30,14 @@ impl App {
 pub struct Procs {
     cache: Mutex<HashMap<u32, (Instant, Arc<App>)>>,
     icons: Mutex<HashMap<String, Option<String>>>,
+    #[cfg(windows)]
+    look: tokio::sync::Mutex<Look>,
 }
+
+/// The last look at Windows' table of connections.
+#[cfg(windows)]
+#[derive(Default)]
+struct Look { began: Option<Instant>, took: Duration, owners: HashMap<u16, u32> }
 
 fn file_name(path: &str) -> &str { path.rsplit(['\\', '/']).next().unwrap_or(path) }
 
@@ -40,7 +47,29 @@ impl Procs {
 
     pub fn unknown() -> Arc<App> { Arc::new(App { id: "unknown".into(), name: "Unknown app".into(), path: String::new(), browser: false }) }
 
-    pub fn by_port(&self, port: u16) -> Arc<App> { os::pid_of_port(port).map(|p| self.by_pid(p)).unwrap_or_else(Self::unknown) }
+    /// The program behind a connection from `from` to our own port `to`.
+    #[cfg(target_os = "linux")]
+    pub async fn of_connection(&self, from: u16, _to: u16) -> Arc<App> { os::pid_of_port(from).map(|p| self.by_pid(p)).unwrap_or_else(Self::unknown) }
+
+    /// The program behind a connection from `from` to our own port `to`. Windows only gives its whole table, with every connection
+    /// of the last two minutes. A program that opens new ones without end makes it long, so whoever waits meanwhile shares
+    /// one look, and looking at a long table takes no more than about a quarter of the time.
+    #[cfg(windows)]
+    pub async fn of_connection(&self, from: u16, to: u16) -> Arc<App> {
+        let here = Instant::now();
+        let pid = {
+            let mut l = self.look.lock().await;
+            // A look from before this connection does not know it, or knows an older one from the same port.
+            if l.began.is_none_or(|b| b < here) {
+                if let Some(b) = l.began.filter(|_| l.took > Duration::from_millis(3)) { tokio::time::sleep_until((b + l.took * 4).min(here + Duration::from_millis(150)).into()).await; }
+                let began = Instant::now();
+                l.owners = tokio::task::spawn_blocking(move || os::owners(to)).await.unwrap_or_default();
+                (l.began, l.took) = (Some(began), began.elapsed());
+            }
+            l.owners.get(&from).copied()
+        };
+        pid.map(|p| self.by_pid(p)).unwrap_or_else(Self::unknown)
+    }
 
     pub fn by_pid(&self, pid: u32) -> Arc<App> {
         // A process id can be reused, so an entry is only good for a short time.
@@ -65,12 +94,20 @@ impl Procs {
 mod tests {
     use super::*;
 
-    #[test]
-    fn finds_our_own_process() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finds_our_own_process() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
-        assert_eq!(os::pid_of_port(c.local_addr().unwrap().port()), Some(std::process::id()));
-        let app = Procs::default().by_port(c.local_addr().unwrap().port());
-        assert!(app.id.contains("dhaal"), "{app:?}");
+        let (to, p) = (l.local_addr().unwrap(), Arc::new(Procs::default()));
+        // Many at once, some of them over already: each one that is open finds its program.
+        let all: Vec<_> = (0..60).map(|i| { let p = p.clone(); tokio::spawn(async move {
+            let c = std::net::TcpStream::connect(to).unwrap();
+            if i % 3 == 0 { return None; }
+            let app = p.of_connection(c.local_addr().unwrap().port(), to.port()).await;
+            drop(c);
+            Some(app)
+        }) }).collect();
+        for t in all { if let Some(app) = t.await.unwrap() { assert!(app.id.contains("dhaal"), "{app:?}"); } }
+        // Nobody's port.
+        assert_eq!(p.of_connection(1, to.port()).await.id, "unknown");
     }
 }

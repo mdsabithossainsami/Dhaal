@@ -171,7 +171,12 @@ fn change(app: AppHandle, s: State<Shell>, change: Change) -> Out {
         Change::Https(v) => save(&mut |x| x.https = v)?,
         Change::DeepAll(v) => save(&mut |x| x.deep_all = v)?,
         Change::Gpc(v) => save(&mut |x| x.gpc = v)?,
-        Change::Autostart(v) => { if !s.sandbox { system::set_autostart(v).map_err(text)?; } save(&mut |x| x.autostart = v)?; }
+        Change::Autostart(v) => {
+            #[cfg(windows)]
+            if v && !s.sandbox { system::accept_start().map_err(text)?; }
+            if !s.sandbox { system::set_autostart(v).map_err(text)?; }
+            save(&mut |x| x.autostart = v)?;
+        }
         Change::Lang(v) => save(&mut |x| x.lang = if v == "bn" { "bn".into() } else { "en".into() })?,
         Change::Theme(v) => save(&mut |x| x.theme = v.chars().filter(char::is_ascii_alphanumeric).take(20).collect())?,
         Change::AutoUpdate(v) => save(&mut |x| x.auto_update = v)?,

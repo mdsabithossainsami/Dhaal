@@ -72,8 +72,10 @@ function dress() {
 }
 light.addEventListener('change', () => S && dress());
 
-/// Keeps what is really new: two questions may be on their way at once.
+/// Keeps what is really new: two questions may be on their way at once. `met`: what was caught before the window opened is known.
+let met = false;
 function take(events) {
+  met = true;
   const more = events.filter(e => e.seq > lastSeq);
   if (more.length) { lastSeq = more[more.length - 1].seq; feed = [...more.slice().reverse(), ...feed].slice(0, 200); }
   return more;
@@ -158,7 +160,7 @@ async function news(e) {
   try {
     do {
       askAgain = false;
-      const of = range, first = !lastSeq, p = await call('pulse', { since: span().since, after: lastSeq }), more = take(p.events);
+      const of = range, first = !met, p = await call('pulse', { since: span().since, after: lastSeq }), more = take(p.events);
       if (page !== 'home') break;
       if (!first) fly(more);
       showTotal(p, of, quiet);
@@ -187,7 +189,9 @@ function span() {
   const days = { today: 1, week: 7, month: 30, all: 90 }[range];
   d.setDate(d.getDate() - days + 1);
   const since = Math.floor(d / 1000);
-  return { since, step: days === 1 ? 3600 : 86400, count: days === 1 ? 24 : days };
+  // On the two days a year when the clock is changed, a day has 23 or 25 hours.
+  if (days === 1) { d.setDate(d.getDate() + 1); return { since, step: 3600, count: Math.round((d / 1000 - since) / 3600) }; }
+  return { since, step: 86400, count: days };
 }
 
 // ---- side menu
@@ -255,7 +259,8 @@ function columns(o) {
   const { since, step, count } = span(), by = new Map(o.series.map(b => [Math.round((b.at - since) / step), b]));
   const zero = { ads: 0, trackers: 0, annoyances: 0, malware: 0 };
   return Array.from({ length: count }, (_, i) => {
-    const at = new Date((since + i * step) * 1000);
+    // Noon, so that the date is right even if the clock was changed since the first day.
+    const at = new Date((since + i * step + (step === 3600 ? 0 : 43200)) * 1000);
     const label = step === 3600 ? at.toLocaleTimeString(loc(), { hour: 'numeric' }) : at.toLocaleDateString(loc(), { day: 'numeric', month: 'short' });
     return { label, ...(by.get(i) || zero) };
   });
@@ -361,7 +366,7 @@ async function home(fresh) {
   }
   keep($('hero'), JSON.stringify([standing().slice(0, 2), S.lang, up(), themeOf(S.theme)]), () => [hero()]);
   notes();
-  const first = !lastSeq, more = await pull();
+  const first = !met, more = await pull();
   if (!first) fly(more);
   const of = range, o = shown(await overview(span()));
   if (page !== 'home' || of !== range || !$('total')) return;
@@ -386,7 +391,7 @@ function notes() {
 // ---- apps
 async function apps(fresh) {
   if (fresh || !$('rows')) {
-    const find = h('input', { type: 'search', placeholder: t('find_app'), 'aria-label': t('find_app'), oninput: e => { query = e.target.value.toLowerCase(); draw(); } });
+    const find = h('input', { type: 'search', placeholder: t('find_app'), 'aria-label': t('find_app'), value: query, oninput: e => { query = e.target.value.toLowerCase(); draw(); } });
     $('main').replaceChildren(h('div.page', {}, h('div.top', {}, h('h1', {}, t('apps')), h('div.row', {}, find, ranges())),
       h('section.card', {}, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, t('app')), ['tracker', 'ad', 'others', 'sent', 'blocked', 'requests'].map(k => h('th.num', {}, t(k))))), h('tbody', { id: 'rows' })))));
   }
@@ -416,7 +421,7 @@ async function websites(fresh) {
     : [h('tr', {}, h('td.empty', { colSpan: 7 }, t(query ? 'no_match' : 'none_yet')))]);
 }
 
-async function hideSite(s) { if (await set('hide', [s, true])) { feed = []; lastSeq = 0; toast(t('hidden_done', s)); draw(true); } }
+async function hideSite(s) { if (await set('hide', [s, true])) { feed = []; lastSeq = 0; met = false; toast(t('hidden_done', s)); draw(true); } }
 async function resetSite(s) {
   if (!await ask(t('reset_q', s), t('reset_sub'), t('reset'))) return;
   try { await call('forget', { site: s }); toast(t('reset_done', s)); } catch (e) { toast(t('failed', e)); }
@@ -467,7 +472,7 @@ const inWords = sec => new Intl.NumberFormat(loc(), { style: 'unit', unitDisplay
 /// How the tries of one app are counted when it does not stop asking. What is blocked stays the same.
 function counting(a, now) {
   const how = now === 'quiet' ? 'quiet' : now ? Object.keys(now)[0] : 'every', v = now && now[how];
-  const put = async c => { if (await set('count', [a.id, c]) && c === 'quiet') { feed = []; lastSeq = 0; } openApp(a); };
+  const put = async c => { if (await set('count', [a.id, c]) && c === 'quiet') { feed = []; lastSeq = 0; met = false; } openApp(a); };
   const pick = k => put(k === 'every' ? null : k === 'quiet' ? 'quiet' : { [k]: k === 'once' ? 60 : 100 });
   const sizes = { once: [10, 60, 600, 3600], one_in: [10, 100, 1000] }[how];
   const own = sizes && h('input.own', { type: 'number', min: how === 'once' ? '1' : '2', max: how === 'once' ? '86400' : '1000000', value: String(v), 'aria-label': t(how === 'once' ? 'ct_own_s' : 'ct_own_n'), title: t(how === 'once' ? 'ct_own_s' : 'ct_own_n'),

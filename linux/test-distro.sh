@@ -4,7 +4,8 @@
 set -e
 d=/src/dist a=$(uname -m)
 . /etc/os-release; echo "== $PRETTY_NAME, $KIND"
-quiet() { "$@" > /tmp/install.log 2>&1 || { tail -40 /tmp/install.log; exit 1; }; }
+# A distribution's own servers turn a download down now and then, which says nothing about Dhaal. So there are three tries.
+quiet() { for i in 1 2 3; do "$@" > /tmp/install.log 2>&1 && return 0; [ $i = 3 ] || sleep $((i * 25)); done; tail -40 /tmp/install.log; exit 1; }
 case $KIND in
   deb) export DEBIAN_FRONTEND=noninteractive; quiet apt-get update; quiet apt-get install -y --no-install-recommends $d/Dhaal-linux-$a.deb sudo curl openssl procps xvfb xauth dbus dbus-x11 ca-certificates ;;
   deb-server) export DEBIAN_FRONTEND=noninteractive; quiet apt-get update; quiet apt-get install -y --no-install-recommends $d/Dhaal-server-linux-$a.deb sudo curl openssl procps ca-certificates libnss3-tools ;;

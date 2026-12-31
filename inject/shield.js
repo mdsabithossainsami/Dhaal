@@ -103,6 +103,8 @@ function ask(){
     if(sheet)r.s.forEach(function(s){try{sheet.insertRule(s+HIDE,sheet.cssRules.length);}catch(e){}});
     r.b.forEach(function(i){if(els[i])collapse(els[i]);});
   }).catch(function(){});
+  // A very large page has more names than one question holds.
+  if(classes.length||ids.length)soon();
 }
 D.addEventListener('error',function(ev){var t=ev.target;if(t&&t.tagName==='IMG'){frame(t);soon();}},true);
 var timer=0,slow=0;

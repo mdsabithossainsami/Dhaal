@@ -47,7 +47,7 @@ pub async fn serve(core: Arc<Core>, listener: TcpListener) {
         let core = core.clone();
         tokio::spawn(async move {
             let _ = tcp.set_nodelay(true);
-            let app = core.procs.by_port(peer.port());
+            let app = core.procs.of_connection(peer.port(), port).await;
             let conn = Conn { core, app, scheme: "http", authority: String::new(), close: Default::default(), opened: Instant::now(), served: Default::default(), names: None, stop: None };
             let svc = service_fn(move |req| { let c = conn.clone(); async move { first_hop(c, req).await } });
             let _ = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).max_buf_size(1024 * 1024).preserve_header_case(true)

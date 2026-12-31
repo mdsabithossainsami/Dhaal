@@ -75,6 +75,10 @@ pub fn set_autostart(on: bool) -> Result<()> {
     Ok(())
 }
 
+/// The user has switched the start-up on in Dhaal itself: an older "off" under "Startup apps" in Windows no longer counts.
+/// Without this the switch would say "on" and nothing would start.
+pub fn accept_start() -> Result<()> { registry(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"), w!("Dhaal"), None) }
+
 /// Dhaal was switched off under "Startup apps" in Windows.
 pub fn start_refused() -> bool {
     let (mut v, mut n) = ([0u8; 12], 12u32);
